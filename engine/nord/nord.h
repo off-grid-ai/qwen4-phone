@@ -13,7 +13,8 @@
 // ---------------- gguf ----------------
 enum { GT_F32 = 0, GT_F16 = 1, GT_Q4_0 = 2, GT_Q4_1 = 3, GT_Q8_0 = 8, GT_IQ2_XXS = 16, GT_IQ2_XS = 17,
        GT_IQ3_XXS = 18, GT_IQ4_NL = 20, GT_IQ3_S = 21, GT_BF16 = 30,
-       GT_Q2R = 200, GT_Q3R = 201, GT_Q4S = 202, GT_Q8S = 203, GT_Q4T = 204 };   // Q4S/Q8S: tools/dquant   // nord-only: 4-row interleaved affine 2/3-bit, 64-wide blocks
+       GT_Q2R = 200, GT_Q3R = 201, GT_Q4S = 202, GT_Q8S = 203, GT_Q4T = 204,
+       GT_PLEVQ8 = 205, GT_PLEVQ10 = 206, GT_PLEVQ12 = 207 };   // PLEVQk: fp16 row scale + one k-bit code per 4 values (tools/ple_vq.py)   // Q4S/Q8S: tools/dquant   // nord-only: 4-row interleaved affine 2/3-bit, 64-wide blocks
 
 typedef struct { const char *name; int nlen; int type; int ndim; int64_t ne[4]; const uint8_t *data; size_t nbytes; } GTensor;
 typedef struct { const char *key; int klen; int type; const uint8_t *val; } GKV;
@@ -40,7 +41,8 @@ const char *gt_name(int type);
 float fp16_to_f32(uint16_t h);
 uint16_t f32_to_fp16(float f);
 static inline float bf16_to_f32(uint16_t h) { union { uint32_t u; float f; } v; v.u = (uint32_t)h << 16; return v.f; }
-void dequant_row(int type, const void *src, float *dst, int64_t n);   // reference dequant (gguf formats)
+void dequant_row(int type, const void *src, float *dst, int64_t n);
+extern const float *nord_ple_cb;   // PLEVQ codebook, 2^k x 4 f32 (per_layer_token_embd.codebook)   // reference dequant (gguf formats)
 
 // ---------------- weights ----------------
 // Formats. *X4 formats store 4 rows interleaved per 32-block; the rest are row-major in gguf block layout.
