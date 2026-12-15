@@ -37,7 +37,9 @@ static int pack_load(Pack *p, const char *path, const char *bin, int threads, in
     int experts = (int)pack_num(man, "experts", 256), layers = (int)pack_num(man, "layers", 40);
     double slot = pack_num(man, "expert_bytes", 0) * layers / 1e9, bpt = pack_num(man, "ctx_bytes_per_token", 0) / 1e9;
     double budget = ram_gb() - pack_num(man, "fixed_gb", 0) - ctx * bpt;
-    int hot = slot > 0 ? (int)(budget / slot) / 8 * 8 : experts; if (hot > experts) hot = experts; if (hot < 0) hot = 0;
+    int hot = slot > 0 ? (int)(budget / slot) / 8 * 8 : experts; if (hot > experts) hot = experts;
+    if (hot < 1) hot = 1;   // the engine reads --nvq-hot 0 as "no rank file: every expert in RAM"; 1 = stream nearly all
+    if (pack_num(man, "nvq_hot", 0) >= 1) hot = (int)pack_num(man, "nvq_hot", 0);   // desktop 3.5 GB packs: 1, the kernel's page cache keeps the busy experts (beats a fixed hot set under a cap)
     size_t o = 0; char *b = p->buf; const size_t cap = sizeof p->buf;
     #define ARG(...) do { p->argv[p->argc++] = b + o; o += snprintf(b + o, cap - o, __VA_ARGS__) + 1; } while (0)
     #define FILEARG(flag, key) do { const char *f_ = pack_str(files, key); if (f_) { ARG(flag); ARG("%s/%s", p->dir, f_); } } while (0)
