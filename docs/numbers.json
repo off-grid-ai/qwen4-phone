@@ -1,0 +1,41 @@
+{
+  "_about": "The one place for every headline number in the README and the cards. Change it here, then run: python3 docs/cards/build.py",
+  "headline": {"tok_s": "12", "same_word_pct": "91", "ram_gb": "8"},
+  "bench": {
+    "columns": ["GSM8K", "MMLU", "HumanEval", "MBPP", "IFEval"],
+    "readme_columns": ["GSM8K", "MMLU", "HumanEval", "MBPP", "IFEval (strict)", "Code tok/s on the Nord"],
+    "rows": [
+      {"card": "Full Qwen4 Q8, 8 experts", "readme": "Full Q8_0, 8 experts", "scores": ["97.2", "86.1", "92.7", "86.0", "80.0"], "tok_s": "PC only"},
+      {"card": "Phone, 8 experts", "readme": "Phone build, 8 experts (default)", "scores": ["93.0", "85.7", "88.4", "79.8", "76.7"], "tok_s": "7.7-8.8", "hi": true},
+      {"card": "Phone, 4 experts (fast)", "readme": "Phone build, 4 experts (fast mode)", "scores": ["80.6", "77.9", "76.8", "70.0", "50.8"], "tok_s": "10.7-11.3"},
+      {"card": "Full Qwen4 Q8, 4 experts", "readme": "Full Q8_0, 4 experts", "scores": ["83.2", "82.5", "81.7", "74.7", "55.6"], "tok_s": "PC only"}
+    ]
+  },
+  "speedq": [
+    {"experts": "4", "tok_s": "10.7–11.3", "gsm8k": "80.6", "humaneval": "76.8"},
+    {"experts": "6", "tok_s": "9.3–9.7", "gsm8k": "–", "humaneval": "–"},
+    {"experts": "8 (as Qwen4 ships)", "tok_s": "7.7–8.8", "gsm8k": "93.0", "humaneval": "88.4", "hi": true}
+  ],
+  "loops": {
+    "total": "1,462",
+    "phone8": "7",
+    "bars": [["Full Qwen4 Q8, 8 experts", 0], ["Phone, 8 experts", 7, true], ["Full Qwen4 Q8, 4 experts", 13], ["Phone, 4 experts", 87]]
+  },
+  "climb": {
+    "from": "3.8",
+    "to": "11.9",
+    "bars": [["Stock llama.cpp", 3.8], ["Our own engine", 4.7], ["2-bit experts", 5.7], ["Guesser writes ahead", 7.8],
+             ["All 256 experts, tuned (r9)", 9.2], ["6 experts per token (r11)", 10.5], ["4 experts per token (r12)", 11.6],
+             ["Guesser retrained (r13)", 11.9, true]]
+  },
+  "time": [["Shared weights (dense)", 40], ["Experts", 38], ["Attention and memory layers", 9], ["The guesser", 9], ["Routing and the rest", 4]],
+  "ruled": [
+    ["Pruning experts", "Every expert cut costs quality, so all 256 stay"],
+    ["Phone GPU (Adreno 620)", "Slower: 9.0 vs 9.5 tok/s, it shares memory bandwidth"],
+    ["Hexagon DSP", "No gain: no float vector unit on v66, same bandwidth"],
+    ["Draft trees", "The plain guess chain wins at equal work"],
+    ["3 experts per word", "Lost twice: 11.1 and 11.4 vs 11.9 tok/s"],
+    ["Fewer bits on shared weights", "Half speed: 6.3 tok/s, more unpacking"],
+    ["Mixed bits by sensitivity", "Lost twice: 88.8% vs 90.5% same next word"]
+  ]
+}

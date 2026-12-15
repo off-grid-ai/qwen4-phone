@@ -1,0 +1,8 @@
+name: numbers
+on: [push, pull_request]
+jobs:
+  readme-matches-numbers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 docs/cards/build.py --check

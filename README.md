@@ -5,8 +5,8 @@
 Run Qwen4-35B, a 35-billion-parameter model, on an Android phone you already own, and use it from your laptop or anywhere else.
 No subscription and no per-token bill.
 
-**On a 2020 OnePlus Nord it runs the full 8 experts at 7.7-8.8 tokens a second on code, or 10.7-11.3 in the 4-expert fast mode.**
-All of it runs on the phone's own chip, with no GPU and no cloud, in about 8 GB of RAM.
+**On a 2020 OnePlus Nord it runs the full 8 experts at <!-- n:bench.rows.1.tok_s -->7.7-8.8<!-- /n --> tokens a second on code, or <!-- n:bench.rows.2.tok_s -->10.7-11.3<!-- /n --> in the 4-expert fast mode.**
+All of it runs on the phone's own chip, with no GPU and no cloud, in about <!-- n:headline.ram_gb -->8<!-- /n --> GB of RAM.
 
 ## Is 2-bit lobotomized? The benchmarks
 
@@ -18,15 +18,17 @@ All of it runs on the phone's own chip, with no GPU and no cloud, in about 8 GB 
 
 Same prompts, greedy decoding, against the full Qwen4-35B-A3B Q8_0:
 
+<!-- numbers:bench -->
 | | GSM8K | MMLU | HumanEval | MBPP | IFEval (strict) | Code tok/s on the Nord |
 |---|---|---|---|---|---|---|
 | Full Q8_0, 8 experts | 97.2 | 86.1 | 92.7 | 86.0 | 80.0 | PC only |
 | **Phone build, 8 experts (default)** | **93.0** | **85.7** | **88.4** | **79.8** | **76.7** | **7.7-8.8** |
 | Phone build, 4 experts (fast mode) | 80.6 | 77.9 | 76.8 | 70.0 | 50.8 | 10.7-11.3 |
 | Full Q8_0, 4 experts | 83.2 | 82.5 | 81.7 | 74.7 | 55.6 | PC only |
+<!-- /numbers:bench -->
 
 - At 8 experts the 2-bit phone build is within 3-6 points of the full model, and level on MMLU (85.7 vs 86.1).
-- Repetition loops across 1,462 answers: full Q8_0 0, phone build at 8 experts 7, at 4 experts 87.
+- Repetition loops across <!-- n:loops.total -->1,462<!-- /n --> answers: full Q8_0 <!-- n:loops.bars.0.1 -->0<!-- /n -->, phone build at 8 experts <!-- n:loops.phone8 -->7<!-- /n -->, at 4 experts <!-- n:loops.bars.3.1 -->87<!-- /n -->.
 - 4 experts is the fast mode, and it is what costs quality: the full model at 4 experts drops almost as much.
 - The phone runs 8 experts by default. For speed, set `NORD_TOPK=4` in `engine.args` on the phone.
 
@@ -84,7 +86,7 @@ The model files come ready-made, and how we built them is in [PIPELINE.md](docs/
 | `phone` | The scripts that run on the phone: chat server, start and stop, file push |
 | `engine/gate` | The speed test we ship by: same prompts, two runs, and it stops if the phone gets hot |
 | `calib` | Text we test quality on |
-| `docs` | How every model file was made ([PIPELINE.md](docs/PIPELINE.md)) and what we tried along the way ([HISTORY.md](docs/HISTORY.md)) |
+| `docs` | Every headline number lives in [numbers.json](docs/numbers.json): change it there and run `python3 docs/cards/build.py` to rebuild the README tables and cards. How every model file was made ([PIPELINE.md](docs/PIPELINE.md)) and what we tried along the way ([HISTORY.md](docs/HISTORY.md)) |
 | `devices` | One profile per phone. Your agent adds yours |
 | `bench` | The benchmark harness and every per-question result |
 | `results` | Logs from every run, so you can check our numbers |
@@ -101,7 +103,7 @@ Qwen4-35B-A3B only uses a few billion parameters for each word it writes, so a p
 are in memory when they're needed.
 - **Small experts.** Each of the 256 experts per layer is squeezed to about 2 bits and tuned so its answers stay close to the full model.
 - **Hot experts in RAM.** The ones that fire most stay in memory, and the rest load from storage when they're called. Your
-  phone's RAM decides how many stay in, and the agent sets that for you. At the default that's about 8 GB, and the
+  phone's RAM decides how many stay in, and the agent sets that for you. At the default that's about <!-- n:headline.ram_gb -->8<!-- /n --> GB, and the
   memory table is in [BENCHMARKS.md](docs/BENCHMARKS.md).
 - **Guessing ahead.** A small head guesses the next several words and the big model checks them all in one pass, so
   each pass usually gives you three or four words instead of one.
