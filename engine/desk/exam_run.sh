@@ -17,7 +17,7 @@ systemd-run --user --unit=$UNIT -q -p MemoryMax=3500000000 -p MemorySwapMax=0 \
 CG=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value $UNIT)
 for i in $(seq 300); do curl -sf http://127.0.0.1:$PORT/health >/dev/null && break; sleep 2; done
 t0=$(date +%s)
-cd /home/admin1/ogad-action && W=/home/admin1/ogad-action Q4=http://127.0.0.1:$PORT TAG=$TAG JOBS=$J SBS=$SB JOB_TIMEOUT=4200 LIMIT_MS=3600000 bash rl/q4/exam.sh > $D/res/exam-$TAG.exam.log 2>&1
+cd /home/admin1/ogad-action && W=/home/admin1/ogad-action Q4=http://127.0.0.1:$PORT TAG=$TAG JOBS=$J SBS=$SB JOB_TIMEOUT=4200 LIMIT_MS=3600000 KEEPALIVE=30 bash rl/q4/exam.sh > $D/res/exam-$TAG.exam.log 2>&1
 t1=$(date +%s)
 echo "job $J tag $TAG wall $((t1 - t0)) s  mem_peak_GB $(awk '{printf "%.2f", $1/1e9}' $CG/memory.peak) (cap 3.50)" | tee $D/res/exam-$TAG.summary
 cat /home/admin1/ogad-action/results/$TAG-scores.txt 2>/dev/null | tee -a $D/res/exam-$TAG.summary

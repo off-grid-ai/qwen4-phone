@@ -609,7 +609,8 @@ static void chat_completions(int fd, const char *body) {
     J *msgs = jget(req, "messages"), *st = jget(req, "stream"), *mx = jget(req, "max_tokens"), *mx2 = jget(req, "max_completion_tokens");
     int stream = st && st->type == 1 && st->num, max = mx && mx->type == 2 ? (int)mx->num : mx2 && mx2->type == 2 ? (int)mx2->num : n_ctx;
     if (!msgs || msgs->type != 4) { respond(fd, 400, "application/json", "{\"error\":{\"message\":\"messages required\"}}"); jfree(req); return; }
-    if (pthread_mutex_trylock(&eng_mu)) { respond(fd, 503, "application/json", "{\"error\":{\"message\":\"nord is busy with another reply\"}}"); jfree(req); return; }
+    // one engine: requests take turns (SAM's planner, actor and checker share it). NORDCHAT_BUSY503=1: refuse instead (phone UI)
+    if (getenv("NORDCHAT_BUSY503") ? pthread_mutex_trylock(&eng_mu) : pthread_mutex_lock(&eng_mu)) { respond(fd, 503, "application/json", "{\"error\":{\"message\":\"nord is busy with another reply\"}}"); jfree(req); return; }
     int cap = strlen(body) + 4096 + MAXIMG * 4096; int *ids = malloc(4 * cap); Img img[MAXIMG]; int nimg = 0; char ierr[400] = "";
     double ti = now(); int n = build_prompt(msgs, jget(req, "tools"), ids, cap, img, &nimg, ierr, sizeof ierr); double img_s = now() - ti; int img_tok = 0;
     for (int k = 0; k < nimg; k++) img_tok += img[k].nx * img[k].ny;
