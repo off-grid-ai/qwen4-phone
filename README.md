@@ -6,7 +6,7 @@ Run Qwen4-35B, a 35-billion-parameter model, on an Android phone you already own
 No subscription and no per-token bill.
 
 **On a 2020 OnePlus Nord it runs the full 8 experts at 7.7-8.8 tokens a second on code, or 10.7-11.3 in the 4-expert fast mode.**
-All of it runs on the phone's own chip, with no GPU and no cloud.
+All of it runs on the phone's own chip, with no GPU and no cloud, in about 8 GB of RAM.
 
 ## Is 2-bit lobotomized? The benchmarks
 
@@ -62,7 +62,9 @@ What it handles:
 - **Photos.** Send a picture the OpenAI way and it answers about it. On the Nord a photo takes about 17 seconds to read,
   and a full answer comes back in about 33 seconds. See [engine/vision](engine/vision/README.md).
 - **Tool calls.** Pass OpenAI `tools` and it calls them, so apps can let it read a web page or search.
-- **Long chats.** 32K tokens of context. A 28,559-token prompt on the Nord gives the same answer as the full model.
+- **Long chats.** Context grows with your phone's RAM, with no 32K cap. A 28,559-token prompt on the Nord gives the same answer as the full model.
+- **Thinking.** Turn it on per request with `chat_template_kwargs: {"enable_thinking": true}`, and the reasoning comes back in `reasoning_content`.
+- **Hang-ups.** Close the app mid-answer and the phone stops writing straight away, so it's free for your next question.
 
 You'll need:
 - An Android phone from about 2019 on, with 10 GB of RAM or more and about 30 GB free. 12 GB of RAM gets you the Nord numbers above.
@@ -99,7 +101,8 @@ Qwen4-35B-A3B only uses a few billion parameters for each word it writes, so a p
 are in memory when they're needed.
 - **Small experts.** Each of the 256 experts per layer is squeezed to about 2 bits and tuned so its answers stay close to the full model.
 - **Hot experts in RAM.** The ones that fire most stay in memory, and the rest load from storage when they're called. Your
-  phone's RAM decides how many stay in, and the agent sets that for you.
+  phone's RAM decides how many stay in, and the agent sets that for you. At the default that's about 8 GB, and the
+  memory table is in [BENCHMARKS.md](docs/BENCHMARKS.md).
 - **Guessing ahead.** A small head guesses the next several words and the big model checks them all in one pass, so
   each pass usually gives you three or four words instead of one.
 - **Shipped only when it wins.** Every change has to be faster on the phone and match the full model on held-out text before it goes live.
