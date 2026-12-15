@@ -10,7 +10,7 @@
 #include <string.h>
 
 enum { SNAPMAX = 2048 };
-typedef struct { State *st; void *mt; int *tok; int len, cap, nokv; NordImg img[NORD_MAXIMG]; int nimg; } Snap;   // img: images inside tok[0..len)
+typedef struct { State *st; void *mt; int *tok; int len, cap, nokv; NordImg img[NORD_MAXIMG]; int nimg; int lora; } Snap;   // lora: adapter the snapshot was computed with   // img: images inside tok[0..len)
 struct NordEngine { int open; };
 static struct NordEngine the_engine;
 static Model m; static State *st; static int V, ctx, batch, stop, maxng, ms;
@@ -55,6 +55,50 @@ static int img_same(const NordImg *a, int na, const NordImg *b, int nb, int lim)
 static int emit(const NordEvents *ev, const int *ids, int n) { return ev && ev->on_tokens ? ev->on_tokens(ev->u, ids, n) : 0; }
 static void fail(const NordEvents *ev, const char *msg) { if (ev && ev->on_error) ev->on_error(ev->u, msg); }
 
+// ------------------------------------------------------------------ per-role prompt cache on the SSD (NORD_SNAPDIR)
+// SAM's three roles take turns on one engine, so the in-RAM previous-prompt snapshot (whose KV rows live in the live
+// state) is always the other role's. Each request's previous-prompt snapshot is written to DIR/<hash of its system
+// turn>.snap (target KV + QSA keys + recurrent state + MTP state at the last 16-aligned point); the next request with the
+// same system turn restores the longest matching prefix from it into the live state (no extra RAM, ~0.1 s of SSD).
+static const char *snapdir;
+static uint64_t sys_sig(const int *t, int n) {   // FNV-1a of the tokens through the first <|im_end|> (the system turn)
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)(nord_lora_cur + 2) * 0x9e3779b97f4a7c15ULL; int e = n;   // the role's adapter is part of the key
+    for (int i = 0; i < n; i++) if (t[i] == stop) { e = i + 1; break; }
+    for (int i = 0; i < e; i++) { h ^= (uint32_t)t[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static uint64_t snap_saved_sig[8]; static int snap_saved_len[8], snap_saved_i;
+static void snap_path(char *p, size_t cap, uint64_t sig) { snprintf(p, cap, "%s/%016llx.snap", snapdir, (unsigned long long)sig); }
+static void snap_save(const Snap *x) {   // x: the previous-prompt snapshot of the request that just ran
+    if (!snapdir || !x->st || !x->len || x->len < 64 || x->nimg) return;
+    uint64_t sig = sys_sig(x->tok, x->len);
+    for (int k = 0; k < 8; k++) if (snap_saved_sig[k] == sig && snap_saved_len[k] == x->len) return;   // unchanged
+    char p[700], tmp[720]; snap_path(p, sizeof p, sig); snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    FILE *f = fopen(tmp, "wb"); if (!f) return;
+    int hdr[3] = { 0x314e534e, x->len, dm && x->mt ? 1 : 0 }, r = fwrite(hdr, 4, 3, f) != 3;
+    r |= fwrite(x->tok, 4, x->len, f) != (size_t)x->len;
+    r |= state_write_prefix(f, &m, x->nokv ? st : x->st, x->st, x->len, 0);   // nokv snapshot: its KV rows are the live ones
+    if (hdr[2]) { const State *mt = x->mt; r |= state_write_prefix(f, &m, mt, mt, x->len, 1); r |= fwrite(mt->h_out, 4, (size_t)m.hc * m.n_embd, f) != (size_t)m.hc * m.n_embd; }
+    if (fclose(f) || r) { remove(tmp); return; }
+    rename(tmp, p); snap_saved_sig[snap_saved_i] = sig; snap_saved_len[snap_saved_i] = x->len; snap_saved_i = (snap_saved_i + 1) % 8;
+}
+static int snap_load(const int *in, int n, int better_than) {   // restores into the live state; returns the length or 0
+    if (!snapdir) return 0;
+    char p[700]; snap_path(p, sizeof p, sys_sig(in, n)); FILE *f = fopen(p, "rb"); if (!f) return 0;
+    int hdr[3], len = 0;
+    if (fread(hdr, 4, 3, f) == 3 && hdr[0] == 0x314e534e && hdr[1] > better_than && hdr[1] < n && hdr[1] <= ctx && (!hdr[2] || dm)) {
+        int *tk = malloc((size_t)hdr[1] * 4), first_img = nord_nimg ? nord_img[0].start : n;
+        if (fread(tk, 4, hdr[1], f) == (size_t)hdr[1] && !memcmp(tk, in, (size_t)hdr[1] * 4) && first_img >= hdr[1] && !state_read_prefix(f, &m, st, hdr[1], 0)) {
+            len = hdr[1];
+            if (hdr[2]) { static State *mt; if (!mt) { mt = mtp_state_new(&m, ctx); mt->h_out = malloc((size_t)m.hc * m.n_embd * 4); }
+                          if (state_read_prefix(f, &m, mt, len, 1) || fread(mt->h_out, 4, (size_t)m.hc * m.n_embd, f) != (size_t)m.hc * m.n_embd) len = 0;
+                          else drafter_mtp_restore(dm, mt); }
+        }
+        free(tk);
+    }
+    fclose(f); return len;
+}
+
 NordEngine *nord_open(const NordConfig *c, char *err, int errlen) {
     if (the_engine.open) { snprintf(err, errlen, "an engine is already open in this process"); return NULL; }
     extern const char *nord_experts_path, *nord_mtp_experts_path, *nord_dense_path, *nord_nvq_rank_path, *nord_expmap_path; extern int nord_nvq_hot;
@@ -74,6 +118,7 @@ NordEngine *nord_open(const NordConfig *c, char *err, int errlen) {
     }
     double t0 = now_sec();
     if (!c->model || model_load(&m, c->model, true)) { snprintf(err, errlen, "cannot load model %s", c->model ? c->model : "(none)"); return NULL; }
+    nord_lora_load(&m);
     fprintf(stderr, "loaded in %.1fs\n", now_sec() - t0);
     st = state_new(&m, ctx);
     ms = 0;
@@ -88,7 +133,7 @@ NordEngine *nord_open(const NordConfig *c, char *err, int errlen) {
     if (K > NORD_MAXV - 1) K = NORD_MAXV - 1; if (mk > NORD_MAXV - 1) mk = NORD_MAXV - 1;
     dm = ms ? drafter_mtp(&m, ctx, mk, pt, pk) : NULL; dn = drafter_ngram(maxng, ng);
     lim = ctx - NORD_MAXV - 1;   // prompt + reply, with room for the last verify pass
-    nocache = getenv("NORD_NOCACHE") != NULL; live = getenv("NORD_CACHE_LIVE") != NULL;
+    nocache = getenv("NORD_NOCACHE") != NULL; live = getenv("NORD_CACHE_LIVE") != NULL; snapdir = getenv("NORD_SNAPDIR");
     if (batch % NORD_MAXV) fprintf(stderr, "serve: --batch %d is not a multiple of %d: prompt-cache snapshots are exact only for multiples\n", batch, NORD_MAXV);
     // ps keeps no KV rows of its own (nokv): they are the live state's rows [0, ps.len), unchanged as long as nothing
     // writes below ps.len. kv_clean = the lowest row written since ps was taken; ps is usable while ps.len <= kv_clean.
@@ -128,7 +173,8 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
     if (n > lim) { char b[96]; snprintf(b, sizeof b, "context too long (%d > %d tokens)", n, lim); fail(ev, b); return -1; }
     memcpy(in, ids, (size_t)n * 4);
     if (max > lim - n) max = lim - n; if (max < 1) max = 1;
-    int keep = (live && !nocache && len && n > len - 1 && !memcmp(in, ctxt, (size_t)(len - 1) * 4) && img_same(prev_img, prev_nimg, nord_img, nord_nimg, len - 1)) ? len - 1 : 0;
+    static int prev_lora = -1;
+    int keep = (live && !nocache && len && prev_lora == nord_lora_cur && n > len - 1 && !memcmp(in, ctxt, (size_t)(len - 1) * 4) && img_same(prev_img, prev_nimg, nord_img, nord_nimg, len - 1)) ? len - 1 : 0;
     {   // drafting config may be changed between requests: DRAFTCFG file "K:mtpk:ngmin:pskip:pth"
         FILE *cf = fopen(getenv("NORD_DRAFTCFG") ? getenv("NORD_DRAFTCFG") : "/data/local/tmp/chat/draft.cfg", "r");
         if (cf) { if (fscanf(cf, "%d:%d:%d:%f:%f", &K, &mk, &ng, &pk, &pt) >= 2) { if (K > NORD_MAXV - 1) K = NORD_MAXV - 1; if (mk > NORD_MAXV - 1) mk = NORD_MAXV - 1;
@@ -138,9 +184,14 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
     if (!keep) {   // the longest snapshot that is a prefix of the request (and leaves at least one token to prefill)
         state_reset(&m, st); if (dm) drafter_mtp_clear(dm);
         Snap *best = NULL;
-        for (int k = 0; k < 2 && !nocache; k++) { Snap *x = sn[k]; if (x->len && x->len < n && (!x->nokv || x->len <= kv_clean) && !memcmp(in, x->tok, (size_t)x->len * 4) && img_same(x->img, x->nimg, nord_img, nord_nimg, x->len) && (!best || x->len > best->len)) best = x; }
+        for (int k = 0; k < 2 && !nocache; k++) { Snap *x = sn[k]; if (x->len && x->len < n && x->lora == nord_lora_cur && (!x->nokv || x->len <= kv_clean) && !memcmp(in, x->tok, (size_t)x->len * 4) && img_same(x->img, x->nimg, nord_img, nord_nimg, x->len) && (!best || x->len > best->len)) best = x; }
         if (best) { if (best->nokv) state_copy_nokv(&m, st, best->st); else { state_copy_prefix(&m, st, best->st, 0); kv_clean = 0; }
                     if (dm) drafter_mtp_restore(dm, best->mt); keep = best->len; how = best == &ps ? "prompt" : "system"; }
+    }
+    if (snapdir && !nocache && strcmp(how, "live")) {   // a longer prefix of this role's last prompt on the SSD?
+        double t0 = now_sec(); int dl = snap_load(in, n, keep);
+        if (dl > keep) { keep = dl; how = "disk"; kv_clean = dl; ps.len = 0;   // live KV rows now this prompt's: the RAM previous-prompt snapshot is stale
+                         if (getenv("NORD_SERVE_LOG")) fprintf(stderr, "serve: restored %d tokens from the SSD in %.3fs\n", dl, now_sec() - t0); }
     }
     // snapshot points of this prefill (16-aligned, after keep): A_s inside the system turn (first <|im_end|> + newline),
     // A_p the last multiple of 16 before n. Taken only from a clean (fresh or snapshot-restored) state.
@@ -169,7 +220,7 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
                                   (double)na * m.n_head_kv * m.head_dim * 4 / 1e3, (double)m.n_head_kv * m.head_dim * 4 / 1e3); } }
             if (x->nokv) { state_copy_nokv(&m, x->st, st); kv_clean = st->n_past; } else state_copy_prefix(&m, x->st, st, 0);
             if (dm) { drafter_mtp_prefill(dm, in, i); x->mt = drafter_mtp_save(dm, x->mt, x->cap); }
-            memcpy(x->tok, in, (size_t)i * 4); x->len = i;
+            memcpy(x->tok, in, (size_t)i * 4); x->len = i; x->lora = nord_lora_cur;
             x->nimg = 0; for (int g = 0; g < nord_nimg; g++) if (nord_img[g].start < i) x->img[x->nimg++] = nord_img[g];
             tsnap += now_sec() - t0;
         }
@@ -190,7 +241,7 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
         if (dm) dm->observe(dm, in + i, st->h_out, i, b);
         i += b;
     }
-    memcpy(ctxt, in, (size_t)n * 4); len = n; memcpy(prev_img, nord_img, sizeof(NordImg) * nord_nimg); prev_nimg = nord_nimg;
+    memcpy(ctxt, in, (size_t)n * 4); len = n; memcpy(prev_img, nord_img, sizeof(NordImg) * nord_nimg); prev_nimg = nord_nimg; prev_lora = nord_lora_cur;
     double tpre = now_sec() - tp;   // target prefill (incl. snapshot copies): the first token is known now
     int tok = sample_token(smp, logits, V, in, n), ngot = 1, passes = 0, drafted = 0, accepted = 0;
     ctxt[len++] = tok; if (ev && ev->on_prefill) ev->on_prefill(ev->u, n, keep, tpre); int halt = emit(ev, &tok, 1);
@@ -221,6 +272,7 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
         if (nd) spec_commit(&m, st, a);
         halt = emit(ev, ctxt + len - a, a);
     }
+    snap_save(&ss);   // this role's system turn (what its next call shares: system prompt), for its next turn (NORD_SNAPDIR)
     if (out) { out->ngen = ngot; out->decode_s = now_sec() - tg; out->passes = passes; out->drafted = drafted; out->accepted = accepted; }
     return 0;
 }

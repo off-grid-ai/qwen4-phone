@@ -41,6 +41,10 @@ static int serve_main(const NordConfig *c) {
                 fprintf(stderr, "serve: %s\n", err);
             continue;
         }
+        if (line[0] == 'L' && line[1] == ' ') {   // LoRA for the next G: "L <idx> <scale>" (idx -1: none)
+            int idx = -1; float sc = 1.0f; if (sscanf(line + 2, "%d %f", &idx, &sc) >= 1) nord_lora_set(idx, sc);
+            continue;
+        }
         if (line[0] == 'S' && line[1] == ' ') {
             NordSampling t = { 0 }; t.top_p = 1; t.rep_pen = 1; t.rep_last = 64;
             int got = sscanf(line + 2, "%f %f %d %f %f %d %llu", &t.temp, &t.top_p, &t.top_k, &t.min_p, &t.rep_pen, &t.rep_last, &t.seed);
@@ -78,6 +82,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--vocab")) vocf = argv[++i];
         else if (!strcmp(argv[i], "--mtp-experts")) { extern const char *nord_mtp_experts_path; nord_mtp_experts_path = argv[++i]; }
         else if (!strcmp(argv[i], "--dense")) { extern const char *nord_dense_path; nord_dense_path = argv[++i]; }
+        else if (!strcmp(argv[i], "--lora")) nord_lora_paths = argv[++i];   // a.gguf,b.gguf: per-request adapters (serve: "L <idx> <scale>")
         else if (!strcmp(argv[i], "--nvq-rank")) { extern const char *nord_nvq_rank_path; nord_nvq_rank_path = argv[++i]; }
         else if (!strcmp(argv[i], "--nvq-hot")) { extern int nord_nvq_hot; nord_nvq_hot = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--expmap")) { extern const char *nord_expmap_path; nord_expmap_path = argv[++i]; }
@@ -129,6 +134,7 @@ int main(int argc, char **argv) {
     if (!mpath) { fprintf(stderr, "need -m\n"); return 1; }
     Model m; double t0 = now_sec();
     if (model_load(&m, mpath, true)) return 1;
+    nord_lora_load(&m); if (getenv("NORD_LORA_IDX")) nord_lora_set(atoi(getenv("NORD_LORA_IDX")), 1.0f);   // bench: one adapter for the whole run
     fprintf(stderr, "loaded in %.1fs, %d threads\n", now_sec() - t0, nth);
     State *st = state_new(&m, ctx);
     int ms = 0;

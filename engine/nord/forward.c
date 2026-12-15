@@ -616,6 +616,7 @@ static void layer_linear(Model *m, State *st, int il, int N, const float *x, flo
     Act b; quant_rows(&W.a_mid, mat_act_type(&L->ssm_out), W.gdn_o, Hv * S, N, Hv * S, &b);
     MMJ jo = { &L->ssm_out, &b, out, m->n_embd, 1.0f };
     prof_bytes[P_LIN_PROJ] += run_mm(&jo, 1);
+    if (nord_lora_cur >= 0) nord_lora_add(il, NORD_LT_SSMOUT, W.gdn_o, Hv * S, N, out, m->n_embd);
     prof_t[P_LIN_PROJ] += now_sec() - t2;
 }
 
@@ -840,6 +841,8 @@ static void layer_attn(Model *m, State *st, int il, int N, const float *x, float
     Act a; quant_rows(&W.a_ff, mat_act_type(&L->wq), x, m->n_embd, N, m->n_embd, &a);
     MMJ j[3] = { { &L->wq, &a, W.q, L->wq.M, 1.0f }, { &L->wk, &a, W.k, L->wk.M, 1.0f }, { &L->wv, &a, W.v, L->wv.M, 1.0f } };
     prof_bytes[P_ATTN_PROJ] += run_mm(j, 3);
+    if (nord_lora_cur >= 0) { nord_lora_add(il, NORD_LT_Q, x, m->n_embd, N, W.q, L->wq.M); nord_lora_add(il, NORD_LT_K, x, m->n_embd, N, W.k, L->wk.M);
+                              nord_lora_add(il, NORD_LT_V, x, m->n_embd, N, W.v, L->wv.M); }
     double t1 = now_sec(); prof_t[P_ATTN_PROJ] += t1 - t0;
     for (int t = 0; t < N; t++) {
         int pos = st->n_past + t, rp[3]; if (nord_nimg) rpos3(pos, rp);
@@ -865,6 +868,7 @@ static void layer_attn(Model *m, State *st, int il, int N, const float *x, float
     Act b; quant_rows(&W.a_mid, mat_act_type(&L->wo), W.att, H * D, N, H * D, &b);
     MMJ jo = { &L->wo, &b, out, m->n_embd, 1.0f };
     prof_bytes[P_ATTN_PROJ] += run_mm(&jo, 1);
+    if (nord_lora_cur >= 0) nord_lora_add(il, NORD_LT_O, W.att, H * D, N, out, m->n_embd);
     prof_t[P_ATTN_PROJ] += now_sec() - t2;
 }
 
@@ -954,6 +958,7 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
     jg[nj++] = (MMJ){ &L->sh_gate, &aq, W.sh_g, FS, 1.0f };
     jg[nj++] = (MMJ){ &L->sh_up, &aq, W.sh_u, FS, 1.0f };
     prof_bytes[P_MOE_UP] += run_mm(jg, nj); nord_uexp += U; nord_ffn_calls++;
+    if (nord_lora_cur >= 0) { nord_lora_add(il, NORD_LT_SHG, x, E, N, W.sh_g, FS); nord_lora_add(il, NORD_LT_SHU, x, E, N, W.sh_u, FS); }
     double t2 = now_sec(); prof_t[P_MOE_UP] += t2 - t1;
     // swiglu, quantize, down
     static Act ah[8 * MAXT]; nj = 0;
@@ -967,6 +972,7 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
     Act ash; quant_rows(&W.a_shh, mat_act_type(&L->sh_down), W.sh_g, FS, N, FS, &ash);
     jg[nj++] = (MMJ){ &L->sh_down, &ash, W.sh_o, E, 1.0f };
     prof_bytes[P_MOE_DOWN] += run_mm(jg, nj);
+    if (nord_lora_cur >= 0) nord_lora_add(il, NORD_LT_SHD, W.sh_g, FS, N, W.sh_o, E);
     for (int t = 0; t < N; t++) {
         float *o = out + (size_t)t * E;
         for (int k = 0; k < KU; k++) {
@@ -1279,6 +1285,49 @@ void state_copy_prefix(const Model *m, State *d, const State *s, int is_mtp) {
         memcpy(d->tok_hist, s->tok_hist, (size_t)s->n_past * sizeof(int));
     }
     d->n_past = s->n_past; d->pending = 0; d->spec = 0;
+}
+// Snapshot files (serve: per-role prompt cache on the SSD). The first `len` positions of a state: KV rows and QSA keys
+// from `kv` (the live state, whose rows below len are still this prompt's), recurrent GDN/conv/PLE state and token history
+// from `rec` (the in-RAM snapshot taken at len). is_mtp: the MTP state (KV rows of its one layer only).
+// Restoring into a live state costs no extra RAM; the file is ~20.5 KB/token + 63 MB fixed.
+static int fw(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n ? 0 : -1; }
+static int fr(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n ? 0 : -1; }
+int state_write_prefix(FILE *f, const Model *m, const State *kv, const State *rec, int len, int is_mtp) {
+    int na = 0, nl = 0; for (int i = 0; i < m->n_layer; i++) { if (m->L[i].recurrent) nl++; else na++; }
+    if (is_mtp) na = 1, nl = 0;
+    const size_t row = (size_t)m->n_head_kv * m->head_dim; int r = 0;
+    for (int a = 0; a < na; a++) { r |= fw(f, kv->kc + (size_t)a * kv->max_ctx * row, (size_t)len * row * 2); r |= fw(f, kv->vc + (size_t)a * kv->max_ctx * row, (size_t)len * row * 2); }
+    if (!is_mtp) {
+        const int has_ik = kv->ik != NULL; r |= fw(f, &has_ik, 4);
+        if (has_ik) { const size_t D = m->idx_dim, nb = (size_t)len / m->qsa;
+            for (int a = 0; a < na; a++) { r |= fw(f, kv->ik + (size_t)a * kv->max_ctx * D, (size_t)len * D * 2); r |= fw(f, kv->ikp + (size_t)a * (kv->max_ctx / m->qsa + 1) * D, nb * D * 2); } }
+        int S = m->ssm_d_state, conv_dim = 2 * m->ssm_n_group * S + m->ssm_dt_rank * S;
+        r |= fw(f, rec->gdn_state, (size_t)nl * m->ssm_dt_rank * S * S * 4);
+        r |= fw(f, rec->conv_state, (size_t)nl * (m->ssm_d_conv - 1) * conv_dim * 4);
+        r |= fw(f, rec->ple_state, (size_t)(m->ple_conv_k - 1) * m->ple_ngram * m->hc * m->n_embd * 4);
+        r |= fw(f, kv->tok_hist, (size_t)len * sizeof(int));   /* live history: this prompt's tokens below len */
+    }
+    return r;
+}
+int state_read_prefix(FILE *f, const Model *m, State *d, int len, int is_mtp) {
+    int na = 0, nl = 0; for (int i = 0; i < m->n_layer; i++) { if (m->L[i].recurrent) nl++; else na++; }
+    if (is_mtp) na = 1, nl = 0;
+    if (len > d->max_ctx) return -1;
+    const size_t row = (size_t)m->n_head_kv * m->head_dim; int r = 0;
+    for (int a = 0; a < na; a++) { r |= fr(f, d->kc + (size_t)a * d->max_ctx * row, (size_t)len * row * 2); r |= fr(f, d->vc + (size_t)a * d->max_ctx * row, (size_t)len * row * 2); }
+    if (!is_mtp) {
+        int has_ik = 0; r |= fr(f, &has_ik, 4);
+        if (has_ik != (d->ik != NULL)) return -1;
+        if (has_ik) { const size_t D = m->idx_dim, nb = (size_t)len / m->qsa;
+            for (int a = 0; a < na; a++) { r |= fr(f, d->ik + (size_t)a * d->max_ctx * D, (size_t)len * D * 2); r |= fr(f, d->ikp + (size_t)a * (d->max_ctx / m->qsa + 1) * D, nb * D * 2); } }
+        int S = m->ssm_d_state, conv_dim = 2 * m->ssm_n_group * S + m->ssm_dt_rank * S;
+        r |= fr(f, d->gdn_state, (size_t)nl * m->ssm_dt_rank * S * S * 4);
+        r |= fr(f, d->conv_state, (size_t)nl * (m->ssm_d_conv - 1) * conv_dim * 4);
+        r |= fr(f, d->ple_state, (size_t)(m->ple_conv_k - 1) * m->ple_ngram * m->hc * m->n_embd * 4);
+        r |= fr(f, d->tok_hist, (size_t)len * sizeof(int));
+    }
+    if (!r) { d->n_past = len; d->pending = 0; d->spec = 0; }
+    return r;
 }
 // QSA keys of the first n_past cells (raw) and their complete blocks (pooled); the two states may differ in max_ctx
 static void qsa_copy(const Model *m, State *d, const State *s, int na) {

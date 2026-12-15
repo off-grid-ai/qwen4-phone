@@ -160,6 +160,14 @@ typedef struct {
 typedef struct { int start, nx, ny; float *emb; uint64_t key; } NordImg;
 extern NordImg nord_img[NORD_MAXIMG]; extern int nord_nimg;
 int  model_load(Model *m, const char *path, bool verbose);
+// lora.c: per-request LoRA adapters (llama.cpp LoRA GGUFs), y += alpha/r*scale * B(A x) after the target matmuls
+enum { NORD_LT_Q, NORD_LT_K, NORD_LT_V, NORD_LT_O, NORD_LT_SSMOUT, NORD_LT_SHG, NORD_LT_SHU, NORD_LT_SHD, NORD_LORA_NT };
+#define NORD_LORA_MAX 8
+extern const char *nord_lora_paths; extern int nord_lora_cur;
+void nord_lora_load(const Model *m);
+void nord_lora_set(int idx, float scale);   // -1: none
+int  nord_lora_count(void);
+void nord_lora_add(int il, int tgt, const float *x, int ldx, int N, float *y, int ldy);
 State *state_new(const Model *m, int max_ctx);
 void state_reset(const Model *m, State *s);
 // run N tokens at positions n_past.. ; logits_out: [N][n_vocab] (all) or NULL; returns 0 ok
@@ -176,6 +184,9 @@ void state_copy_nokv(const Model *m, State *d, const State *s);   // all but the
 void state_copy_prefix(const Model *m, State *d, const State *s, int is_mtp);   // different max_ctx ok, copies n_past rows
 int  model_load_mtp(Model *m, const char *path, const char *vocab_path);
 State *mtp_state_new(const Model *m, int max_ctx);
+#include <stdio.h>
+int state_write_prefix(FILE *f, const Model *m, const State *kv, const State *rec, int len, int is_mtp);   // snapshot file: KV from kv, recurrent from rec
+int state_read_prefix(FILE *f, const Model *m, State *d, int len, int is_mtp);
 // MTP block for N tokens at positions pos0..: pairs (h[t], tokens[t]); writes h_out[t]; returns argmax draft of the last row
 int  mtp_forward(Model *m, State *ms, const int *tokens, const float *h, int N, int pos0, float *h_out, int want_logits, float *pmax);
 
