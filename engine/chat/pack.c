@@ -45,6 +45,15 @@ static int pack_load(Pack *p, const char *path, const char *bin, int threads, in
     FILEARG("--experts", "experts"); FILEARG("--nvq-rank", "rank");
     ARG("--nvq-hot"); ARG("%d", hot);
     FILEARG("--mtp", "mtp"); FILEARG("--mtp-experts", "mtp_experts"); FILEARG("--vocab", "draft_vocab");
+    J *lora = jget(files, "lora");   // role adapters, in id order (requests pick one with llama-server's "lora" field)
+    if (lora && lora->type == 4 && lora->kid) {
+        ARG("--lora"); char *d = b + o; size_t k = 0;
+        for (J *e = lora->kid; e; e = e->next) if (e->type == 3) {
+            if (e->s[0] == '/') k += snprintf(d + k, cap - o - k, "%s%s", k ? "," : "", e->s);
+            else k += snprintf(d + k, cap - o - k, "%s%s/%s", k ? "," : "", p->dir, e->s);
+        }
+        p->argv[p->argc++] = d; o += k + 1;
+    }
     J *dense = jget(files, "dense");
     if (dense && dense->type == 4 && dense->kid) {
         ARG("--dense"); char *d = b + o; size_t k = 0;

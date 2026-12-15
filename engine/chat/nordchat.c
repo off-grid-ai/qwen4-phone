@@ -284,7 +284,7 @@ static const char *shell(void) { return access("/system/bin/sh", X_OK) ? "/bin/s
 // Run the engine on ids[0..n). Callbacks: on_line(raw line) for status, on_toks(ids, k) per pass.
 // Returns 0 ok, -1 engine error (msg in err), -2 client gone.
 typedef struct { int fd; int (*on_toks)(void *, const int *, int); int (*on_status)(void *, const char *); int (*on_prefill)(void *, int, int, double); void *u;
-                 int ngen, passes, drafted, accepted, n_reused; double prefill_s, decode_s, load_s; char err[256];  char samp[200];   /* "S ..." line for the engine (sampling), empty = greedy */} Run;
+                 int ngen, passes, drafted, accepted, n_reused; double prefill_s, decode_s, load_s; char err[256];  char samp[200];   /* "S ..." line for the engine (sampling), empty = greedy */ char lora[48];   /* "L <id> <scale>": the request's adapter (llama-server "lora" field), -1 = none */} Run;
 static int parse_ids(const char *s, int *out, int max) { int n = 0; char *e; while (*s && n < max) { long v = strtol(s, &e, 10); if (e == s) { s++; continue; } out[n++] = v; s = e; } return n; }
 static int engine_run(Run *r, const int *ids, int n, int max, const Img *img, int nimg) {
     char line[65536]; int gone = 0;
@@ -301,6 +301,7 @@ static int engine_run(Run *r, const int *ids, int n, int max, const Img *img, in
         char *req = malloc(n * 8 + 64 + nimg * 700 + 256); int o = 0;
         for (int k = 0; k < nimg; k++) o += sprintf(req + o, "I %d %d %d %016llx %s\n", img[k].start, img[k].nx, img[k].ny, img[k].key, img[k].path);
         if (r->samp[0]) o += sprintf(req + o, "%s\n", r->samp);
+        o += sprintf(req + o, "%s\n", r->lora[0] ? r->lora : "L -1 1");
         o += sprintf(req + o, "G %d %d", max, n); for (int i = 0; i < n; i++) o += sprintf(req + o, " %d", ids[i]); req[o++] = '\n';
         if (wall(res_in, req, o)) { free(req); res_kill(); snprintf(r->err, sizeof r->err, "engine pipe closed"); return -1; }
         free(req); wcast_ids('Q', ids, n);
@@ -623,6 +624,11 @@ static void chat_completions(int fd, const char *body) {
         double v[7] = { 0, 1, 0, 0, 1, 64, 0 }; int any = 0, seeded = 0;
         for (int k = 0; k < 7; k++) { J *x = jget(req, key[k]); if (x && x->type == 2) { v[k] = x->num; any |= k < 5; seeded |= k == 6; } }
         if (any && v[0] > 0) snprintf(r.samp, sizeof r.samp, seeded ? "S %g %g %d %g %g %d %llu" : "S %g %g %d %g %g %d", v[0], v[1], (int)v[2], v[3], v[4], (int)v[5], (unsigned long long)v[6]);
+        {   // llama-server style per-request adapter: "lora": [{"id": N, "scale": s}, ...]; the first with scale != 0 wins
+            J *lr = jget(req, "lora");
+            if (lr && lr->type == 4) for (J *e = lr->kid; e; e = e->next) { J *id = jget(e, "id"), *sc = jget(e, "scale");
+                double s_ = sc && sc->type == 2 ? sc->num : 1.0; if (id && id->type == 2 && s_ != 0) { snprintf(r.lora, sizeof r.lora, "L %d %g", (int)id->num, s_); break; } }
+        }
     }
     if (stream) wstr(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
     int rc = engine_run(&r, ids, n, max, img, nimg);
