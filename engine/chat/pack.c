@@ -52,7 +52,7 @@ static int pack_load(Pack *p, const char *path, const char *bin, int threads, in
         p->argv[p->argc++] = d; o += k + 1;
     }
     if (threads > 0) { ARG("-t"); ARG("%d", threads); }
-    ARG("--batch"); ARG("64"); ARG("--ctx"); ARG("%d", ctx);
+    ARG("--batch"); ARG("%d", (int)pack_num(man, "batch", 64));   /* desktop packs: 512 with a -DNORD_MAXT=512 engine */ ARG("--ctx"); ARG("%d", ctx);
     ARG("--stop"); ARG("%d", (int)pack_num(man, "stop_token", 0));
     if (pack_str(man, "draft")) { ARG("--sweep"); ARG("%s", pack_str(man, "draft")); }
     ARG("--serve");
