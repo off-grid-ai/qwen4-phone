@@ -164,6 +164,11 @@ State *state_new(const Model *m, int max_ctx);
 void state_reset(const Model *m, State *s);
 // run N tokens at positions n_past.. ; logits_out: [N][n_vocab] (all) or NULL; returns 0 ok
 int  forward(Model *m, State *s, const int *tokens, int N, float *logits, bool all_logits);
+#include <stdlib.h>
+#define NORD_GROUP_MAXCH 32   // forward_group: max chunks per group
+int  forward_group(Model *m, State *s, const int *tokens, int N, int B, float *logits);   // layer-major prompt reading, same bits as forward() per chunk
+const float *forward_group_res(int t);   // final residual of token t of the last forward_group
+static inline int nord_group(void) { static int g = -1; if (g < 0) { const char *e = getenv("NORD_GROUP"); g = e ? atoi(e) : 1; if (g < 1) g = 1; if (g > NORD_GROUP_MAXCH) g = NORD_GROUP_MAXCH; } return g; }
 void spec_commit(const Model *m, State *st, int a);
 void state_copy(const Model *m, State *d, const State *s, int is_mtp);
 size_t nord_lock_anon(void);

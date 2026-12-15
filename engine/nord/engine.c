@@ -174,6 +174,14 @@ int nord_generate(NordEngine *e, const int *ids, int n, int max, const NordSampl
             tsnap += now_sec() - t0;
         }
         if (i >= n) break;
+        if (nord_group() > 1) {   // layer-major over up to G chunks, ending at the next snapshot point (same bits as below)
+            int gE = n; if (As > i && As < gE) gE = As; if (Ap > i && Ap < gE) gE = Ap;
+            if (gE - i > nord_group() * batch) gE = i + nord_group() * batch;
+            if (st->n_past < kv_clean) kv_clean = st->n_past;
+            forward_group(&m, st, in + i, gE - i, batch, gE >= n ? logits : NULL);
+            if (dm) for (int c0 = 0; c0 < gE - i; c0 += batch) dm->observe(dm, in + i + c0, forward_group_res(c0), i + c0, gE - i - c0 < batch ? gE - i - c0 : batch);
+            i = gE; continue;
+        }
         int b = n - i < batch ? n - i : batch;
         if (As > i && As < i + b) b = As - i;
         if (Ap > i && Ap < i + b) b = Ap - i;

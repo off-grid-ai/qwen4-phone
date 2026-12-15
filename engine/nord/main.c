@@ -252,9 +252,16 @@ int main(int argc, char **argv) {
         long mf0 = majflt_now(), sw0 = pswpin_now(); extern int nord_rl_pause; nord_rl_pause = getenv("NORD_ROUTELOG_DEC") != NULL;
         double pf0[P_COUNT], pfb0[P_COUNT], gs0[4]; extern double nord_gdn_sub[4], nord_uexp, nord_ffn_calls; double ue0 = nord_uexp, fc0 = nord_ffn_calls; memcpy(pf0, prof_t, sizeof pf0); memcpy(pfb0, prof_bytes, sizeof pfb0); memcpy(gs0, nord_gdn_sub, sizeof gs0);
         double tp = now_sec();
-        for (int i = 0; i < np; i += batch) {
+        const int grp = nord_group();   // NORD_GROUP=G: layer-major prompt reading over G chunks (same bits)
+        for (int i = 0; i < np; ) {
+            if (grp > 1) {
+                int n = np - i < grp * batch ? np - i : grp * batch; forward_group(&m, st, ctxt + i, n, batch, i + n >= np ? logits : NULL);
+                if (dm) for (int c0 = 0; c0 < n; c0 += batch) dm->observe(dm, ctxt + i + c0, forward_group_res(c0), i + c0, n - c0 < batch ? n - c0 : batch);
+                i += n; continue;
+            }
             int n = np - i < batch ? np - i : batch; forward(&m, st, ctxt + i, n, i + n >= np ? logits : NULL, false);
             if (dm) dm->observe(dm, ctxt + i, st->h_out, i, n);
+            i += n;
         }
         double tpm = now_sec();
         if (dm) drafter_mtp_prefill(dm, ctxt, np);

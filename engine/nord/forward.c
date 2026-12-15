@@ -6,6 +6,7 @@
 #endif
 int nord_ptr_in_arena(const void *p);
 long nord_cold_hits;
+static int m_hc_embd_cache;
 double nord_gdn_sub[4];   // conv, recurrence, norm (seconds, summed)
 #include <math.h>
 #include <stdio.h>
@@ -1102,6 +1103,82 @@ int forward(Model *m, State *st, const int *tokens, int N, float *logits, bool a
         MMJ j = { &m->output, &a, logits, m->n_vocab, 1.0f };
         prof_bytes[P_HEAD] += run_mm(&j, 1);
     }
+    prof_t[P_HEAD] += now_sec() - th;
+    return 0;
+}
+
+// ------------------------------------------------------------------ forward_group: layer-major prompt reading
+// N tokens (N <= nord_group_max) in chunks of B (<= MAXT): every layer runs over all chunks, in order, before the next
+// layer starts. Each chunk goes through exactly the code and state forward() would give it (same N, positions, GDN and
+// KV order), so the result is bit-identical to calling forward() chunk by chunk; but a layer's experts are read once
+// per group instead of once per chunk (with experts streamed from the SSD that read is most of the prompt's cost).
+// Per token the group keeps the residual (hc x embd), the pending FFN block (embd) and its inject (8): ~40 KB.
+// The final residual of token t is forward_group_res(t) until the next call (MTP observe reads it).
+static float *G_R, *G_BL, *G_IJ; static int G_cap;
+const float *forward_group_res(int t) { return G_R + (size_t)t * m_hc_embd_cache; }
+int forward_group(Model *m, State *st, const int *tokens, int N, int B, float *logits) {
+    if (N <= B) { int r = forward(m, st, tokens, N, logits, false); if (r) return r;
+                  if (N > G_cap) { G_cap = N; G_R = realloc(G_R, (size_t)N * m->hc * m->n_embd * 4); }
+                  m_hc_embd_cache = m->hc * m->n_embd; memcpy(G_R, st->h_out ? st->h_out : W.res, (size_t)N * m_hc_embd_cache * 4); return 0; }
+    if (B < 1 || B > MAXT || st->spec || st->n_past + N > st->max_ctx) return -1;
+    work_init(m);
+    const int E = m->n_embd, hc = m->hc, HE = hc * E, base = st->n_past, nch = (N + B - 1) / B;
+    m_hc_embd_cache = HE;
+    if (N > G_cap) { G_cap = N; G_R = realloc(G_R, (size_t)N * HE * 4); G_BL = realloc(G_BL, (size_t)N * E * 4); G_IJ = realloc(G_IJ, (size_t)N * 8 * 4); }
+    if (!G_BL) { G_BL = malloc((size_t)G_cap * E * 4); G_IJ = malloc((size_t)G_cap * 8 * 4); }
+    double t0 = now_sec();
+    size_t erb = gt_row_bytes(m->tok_embd->type, E);
+    for (int t = 0; t < N; t++) {
+        float *r = G_R + (size_t)t * HE;
+        if (nord_nimg) embed_row(m, tokens[t], base + t, r);
+        else dequant_row(m->tok_embd->type, m->tok_embd->data + (size_t)tokens[t] * erb, r, E);
+        for (int c = 1; c < hc; c++) memcpy(r + c * E, r, E * 4);
+        st->tok_hist[base + t] = tokens[t];   // later chunks' PLE n-grams read earlier chunks' tokens from here
+    }
+    prof_t[P_EMB] += now_sec() - t0;
+    if (hc_fuse < 0) hc_fuse = !(getenv("NORD_HCFUSE") && atoi(getenv("NORD_HCFUSE")) == 0);
+    int pendc[NORD_GROUP_MAXCH] = { 0 };
+    if (nch > NORD_GROUP_MAXCH) return -1;
+    for (int il = 0; il < m->n_layer; il++) {
+        Layer *L = &m->L[il];
+        for (int c = 0; c < nch; c++) {
+            const int n0 = c * B, nb = N - n0 < B ? N - n0 : B; const int *tk = tokens + n0;
+            st->n_past = base + n0;
+            memcpy(W.res, G_R + (size_t)n0 * HE, (size_t)nb * HE * 4);
+            int pend = pendc[c];
+            if (pend) { memcpy(W.blk, G_BL + (size_t)n0 * E, (size_t)nb * E * 4); memcpy(W.inject, G_IJ + (size_t)n0 * 8, (size_t)nb * 8 * 4); }
+            if (L->ple) { if (pend) { double tc = now_sec(); hc_combine(m, nb, W.res, W.blk, W.inject); pend = 0; prof_t[P_HC] += now_sec() - tc; }
+                          double tp = now_sec(); if (m->ple_tab) ple_prefetch(m, st, tk, nb); layer_ple(m, st, il, nb, tk); prof_t[P_PLE] += now_sec() - tp; }
+            double th = now_sec();
+            hc_mix_c(m, nb, W.res, L->hc_attn_norm, &L->hc_attn_di, &L->hc_attn_up, 1, W.mixed, W.inject, pend ? W.blk : NULL); pend = 0;
+            prof_t[P_HC] += now_sec() - th;
+            if (L->recurrent) layer_linear(m, st, il, nb, W.mixed, W.blk);
+            else layer_attn(m, st, il, nb, W.mixed, W.blk);
+            th = now_sec();
+            if (hc_fuse) hc_mix_c(m, nb, W.res, L->hc_ffn_norm, &L->hc_ffn_di, &L->hc_ffn_up, 1, W.mixed, W.inject, W.blk);
+            else { hc_combine(m, nb, W.res, W.blk, W.inject); hc_mix(m, nb, W.res, L->hc_ffn_norm, &L->hc_ffn_di, &L->hc_ffn_up, 1, W.mixed, W.inject); }
+            prof_t[P_HC] += now_sec() - th;
+            layer_ffn(m, il, nb, W.mixed, W.blk);
+            if (hc_fuse) pend = 1;
+            else { th = now_sec(); hc_combine(m, nb, W.res, W.blk, W.inject); prof_t[P_HC] += now_sec() - th; }
+            memcpy(G_R + (size_t)n0 * HE, W.res, (size_t)nb * HE * 4);
+            if (pend) { memcpy(G_BL + (size_t)n0 * E, W.blk, (size_t)nb * E * 4); memcpy(G_IJ + (size_t)n0 * 8, W.inject, (size_t)nb * 8 * 4); }
+            pendc[c] = pend;
+        }
+    }
+    for (int c = 0; c < nch; c++) if (pendc[c]) {
+        const int n0 = c * B, nb = N - n0 < B ? N - n0 : B; double tc = now_sec();
+        memcpy(W.res, G_R + (size_t)n0 * HE, (size_t)nb * HE * 4); memcpy(W.blk, G_BL + (size_t)n0 * E, (size_t)nb * E * 4); memcpy(W.inject, G_IJ + (size_t)n0 * 8, (size_t)nb * 8 * 4);
+        hc_combine(m, nb, W.res, W.blk, W.inject); memcpy(G_R + (size_t)n0 * HE, W.res, (size_t)nb * HE * 4); prof_t[P_HC] += now_sec() - tc;
+    }
+    st->n_past = base + N; st->pending = 0;
+    if (st->h_out) { const int n0 = (nch - 1) * B, nb = N - n0; memcpy(st->h_out, G_R + (size_t)n0 * HE, (size_t)nb * HE * 4); }   // as forward() of the last chunk
+    if (!logits) return 0;
+    double th = now_sec();
+    hc_mix(m, 1, G_R + (size_t)(N - 1) * HE, m->head_norm, &m->head_down, &m->head_up, 0, W.mixed, W.inject);
+    Act a; quant_rows(&W.a_ff, mat_act_type(&m->output), W.mixed, E, 1, E, &a);
+    MMJ j = { &m->output, &a, logits, m->n_vocab, 1.0f };
+    prof_bytes[P_HEAD] += run_mm(&j, 1);
     prof_t[P_HEAD] += now_sec() - th;
     return 0;
 }
