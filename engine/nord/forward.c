@@ -1,6 +1,9 @@
 // qwen4exp forward pass for N tokens (1..NORD_MAXT), mirroring llama.cpp src/models/qwen4exp.cpp.
 #define _GNU_SOURCE
 #include "nord.h"
+#if defined(__AVX2__) && !defined(__aarch64__)
+#include <immintrin.h>
+#endif
 int nord_ptr_in_arena(const void *p);
 long nord_cold_hits;
 double nord_gdn_sub[4];   // conv, recurrence, norm (seconds, summed)
@@ -696,7 +699,11 @@ static void qsa_score_unit(void *vc, int u, int tid) {   // scores of QSA_BCH bl
     const uint16_t *kp = c->st->ikp + (size_t)c->ai * (c->st->max_ctx / m->qsa + 1) * D;
     float kb[512];
     for (int b = b0; b < b0 + QSA_BCH && b < nv; b++) {
-        const uint16_t *k = kp + (size_t)b * D; for (int i = 0; i < D; i++) kb[i] = fp16_to_f32(k[i]);
+        const uint16_t *k = kp + (size_t)b * D; int i0 = 0;
+#if defined(__AVX2__) && defined(__F16C__) && !defined(__aarch64__)
+        for (; i0 + 8 <= D; i0 += 8) _mm256_storeu_ps(kb + i0, _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(k + i0))));
+#endif
+        for (int i = i0; i < D; i++) kb[i] = fp16_to_f32(k[i]);
         float s = 0; for (int h = 0; h < HI; h++) { float d = dotf(q + (size_t)h * D, kb, D); if (d > 0) s += d; }
         c->score[(size_t)t * c->nblk + b] = s * sc;
     }
@@ -779,6 +786,16 @@ static void attn_unit(void *vc, int u, int tid) {
             a1 = vfmaq_f32(a1, vld1q_f32(q + i + 4), vcvt_high_f32_f16(kh));
         }
         s = vaddvq_f32(vaddq_f32(a0, a1));
+#elif defined(__AVX2__) && defined(__F16C__)
+        if (D % 16 == 0) {   // x86: fp16 keys -> f32 with F16C, 2 FMA chains
+            __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+            for (int i = 0; i < D; i += 16) {
+                a0 = _mm256_fmadd_ps(_mm256_loadu_ps(q + i), _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(k + i))), a0);
+                a1 = _mm256_fmadd_ps(_mm256_loadu_ps(q + i + 8), _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(k + i + 8))), a1);
+            }
+            __m256 a = _mm256_add_ps(a0, a1); __m128 r = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1));
+            r = _mm_hadd_ps(r, r); r = _mm_hadd_ps(r, r); s = _mm_cvtss_f32(r);
+        } else for (int i = 0; i < D; i++) s += q[i] * fp16_to_f32(k[i]);
 #else
         for (int i = 0; i < D; i++) s += q[i] * fp16_to_f32(k[i]);
 #endif
@@ -799,6 +816,10 @@ static void attn_unit(void *vc, int u, int tid) {
             vst1q_f32(acc + i, vfmaq_n_f32(vld1q_f32(acc + i), vcvt_f32_f16(vget_low_f16(vh)), w));
             vst1q_f32(acc + i + 4, vfmaq_n_f32(vld1q_f32(acc + i + 4), vcvt_high_f32_f16(vh), w));
         }
+#elif defined(__AVX2__) && defined(__F16C__)
+        if (D % 8 == 0) { const __m256 wv = _mm256_set1_ps(w);
+            for (int i = 0; i < D; i += 8) _mm256_storeu_ps(acc + i, _mm256_fmadd_ps(_mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(v + i))), wv, _mm256_loadu_ps(acc + i)));
+        } else for (int i = 0; i < D; i++) acc[i] += w * fp16_to_f32(v[i]);
 #else
         for (int i = 0; i < D; i++) acc[i] += w * fp16_to_f32(v[i]);
 #endif
