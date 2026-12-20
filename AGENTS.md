@@ -34,6 +34,18 @@ pack/fetch.sh ~/qwen4-pack
 ```
 Done when every file in `pack/manifest.json` is there and its sha256 matches (fetch.sh checks).
 
+The runtime (`PACK_DIR/runtime/SHA256SUMS`: the engine, chat server, tokenizer exports and web
+vocabulary) is distributed alongside the pack; it is not one of the model files listed in the
+manifest. Check that it exists and verify it:
+
+```bash
+(cd ~/qwen4-pack/runtime && sha256sum -c SHA256SUMS)
+```
+
+If the downloaded pack has no `runtime/`, stop before pushing and ask the maintainers for the
+prepared runtime. A maintainer with Android NDK and `gguf==0.19.0` can produce it using
+`phone/RUNTIME.md`. The phone user must not need an NDK or Python packages.
+
 ## 4. Put it on the phone
 ```bash
 phone/push.sh devices/<phone>.yaml ~/qwen4-pack
