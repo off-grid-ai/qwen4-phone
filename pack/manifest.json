@@ -90,9 +90,9 @@
   ],
   "min_ram_gb": 3.5,
   "env": {
-    "NORD_TOPK": "4",
+    "NORD_TOPK": "8",
     "NORD_COLDLAST": "1"
   },
-  "env_note": "4 routed experts per token (r13: 11.9 tok/s code on the Nord, held-out same-top 87.4% vs the full model); cold experts computed last",
+  "env_note": "8 routed experts per token by default; --topk 4 trades quality for speed. Cold experts computed last.",
   "vision_note": "Pictures: Qwen4's vision tower at Q8_0 run by nordvis on the big cores, 144 tokens a picture, about 17 s a photo on the Nord (engine/vision/README.md)"
 }
