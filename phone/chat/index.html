@@ -57,7 +57,7 @@ function decode(ids) {
   return new TextDecoder().decode(u);
 }
 
-let retryTimer = null;
+let pendingRetry = null;
 const BUSY_MSG = 'Busy: a speed test is running, retry in a minute.';
 async function send() {
   const text = $('q').value.trim(); if (!text || busy || !T) return;
@@ -70,7 +70,7 @@ async function send() {
   busy = true; $('go').textContent = 'Stop';
   run(prompt, box);
 }
-function finish() { busy = false; retryTimer = null; $('go').textContent = 'Send'; }
+function finish() { busy = false; pendingRetry = null; $('go').textContent = 'Send'; }
 async function run(prompt, box) {
   const meta = document.createElement('small');
   const gen = []; let passes = 0, tDec = 0, t0 = performance.now(), final = null, state = null, err = '';
@@ -116,90 +116,26 @@ async function run(prompt, box) {
     const show = () => { box.textContent = BUSY_MSG + ' Retrying in ' + left + ' s… (Stop to cancel)'; st('busy · ' + err); };
     show();
     const cd = setInterval(() => { left--; if (left > 0) show(); }, 1000);
-    retryTimer = setTimeout(() => { clearInterval(cd); if (retryTimer) { box.textContent = '…'; run(prompt, box); } }, 10000);
-    retryTimer.cd = cd; return;
+    const timer = setTimeout(() => {
+      clearInterval(cd); pendingRetry = null;
+      box.textContent = '…'; run(prompt, box);
+    }, 10000);
+    pendingRetry = { timer, cd, box }; return;
   }
   box.classList.remove('wait');
   box.textContent = state === 'stopped' ? '(stopped)' : 'Error: ' + (err || 'the engine stopped without a reply') + ' — send again to retry.';
   st(state === 'stopped' ? 'stopped' : 'error'); finish();
 }
 function cancel() {
-  if (retryTimer) { clearTimeout(retryTimer); clearInterval(retryTimer.cd); retryTimer = null; const w = document.querySelector('.msg.a.wait'); if (w) { w.classList.remove('wait'); w.textContent = '(cancelled)'; } st('cancelled'); finish(); }
-  else if (ctl) ctl.abort();
+  if (pendingRetry) {
+    const { timer, cd, box } = pendingRetry;
+    clearTimeout(timer); clearInterval(cd);
+    box.classList.remove('wait'); box.textContent = '(cancelled)';
+    st('cancelled'); finish();
+  } else if (ctl) ctl.abort();
 }
 $('go').onclick = () => busy ? cancel() : send();
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('new').onclick = () => { if (busy) cancel(); ctx = []; $('log').innerHTML = ''; st('new chat'); };
-</script>
-<script>
-const IM_START = 248045, IM_END = 248046, NL = 198;
-const USER = [IM_START, 846, NL];                                       // <|im_start|>user\n
-const ASSIST = [IM_START, 74455, NL, 248068, 271, 248069, 271];        // <|im_start|>assistant\n<think>\n\n</think>\n\n
-const $ = id => document.getElementById(id);
-let T = null, ctx = [], busy = false, ctl = null;
-const st = s => $('status').textContent = s;
-const fmt = (x, d = 1) => (x == null || !isFinite(x)) ? '–' : x.toFixed(d);
-
-fetch('/vocab.json').then(r => r.json()).then(v => { T = new Tok(v); st('ready — Qwen4 35B-A3B on the nord engine, all on this phone'); });
-
-function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; $('log').appendChild(d); $('log').scrollTop = 1e9; return d; }
-function decode(ids) {
-  const parts = ids.filter(i => i !== IM_END).map(i => T.bytes(i)); let n = 0; for (const p of parts) n += p.length;
-  const u = new Uint8Array(n); let o = 0; for (const p of parts) { u.set(p, o); o += p.length; }
-  return new TextDecoder().decode(u);
-}
-
-async function send() {
-  const text = $('q').value.trim(); if (!text || busy || !T) return;
-  $('q').value = ''; add('u', text);
-  if (ctx.length && ctx[ctx.length - 1] === IM_END) ctx.push(NL);
-  else if (ctx.length) ctx.push(IM_END, NL);                         // previous reply hit the length cap
-  const prompt = ctx.concat(USER, T.encode(text), [IM_END, NL], ASSIST);
-  const box = add('a wait', '…'); const meta = document.createElement('small');
-  const gen = []; let passes = 0, tDec = 0, t0 = performance.now(), done = false, final = null;
-  ['tps', 'tpp', 'ntok', 'pre'].forEach(k => $(k).textContent = '–');
-  busy = true; $('go').textContent = 'Stop';
-  const tick = setInterval(() => { if (!gen.length) st((st.base || 'waiting') + ' · ' + ((performance.now() - t0) / 1000).toFixed(0) + 's'); }, 500);
-  const render = () => {
-    box.classList.remove('wait'); box.textContent = decode(gen); box.appendChild(meta);
-    $('ntok').textContent = gen.length;
-    if (final) { $('tps').textContent = fmt(final.tps); $('tpp').textContent = fmt(final.tpp, 2); }
-    else if (tDec) { const s = (performance.now() - tDec) / 1000; $('tps').textContent = fmt(gen.length / s); $('tpp').textContent = fmt(gen.length / passes, 2); }
-    $('log').scrollTop = 1e9;
-  };
-  const line = l => {
-    let m;
-    if (/^[SE] /.test(l)) { st.base = l.slice(2); st(st.base); }
-    else if (/^X /.test(l)) { done = true; if (l !== 'X 0' && !final) st('engine stopped: ' + l.slice(2) + ' — ' + (st.base || '')); }
-    else if ((m = l.match(/^loaded in ([\d.]+)s/))) { st.base = 'model loaded in ' + m[1] + 's, prefilling ' + prompt.length + ' tokens'; }
-    else if ((m = l.match(/^prompt (\d+) tokens prefill ([\d.]+)s/))) { $('pre').textContent = fmt(+m[2]); st.base = 'prefill done, decoding'; }
-    else if ((m = l.match(/^\[K=.*\] (\d+) tok in ([\d.]+)s = ([\d.]+) tok\/s \| (\d+) passes, ([\d.]+) tok\/pass/))) final = { n: +m[1], s: +m[2], tps: +m[3], passes: +m[4], tpp: +m[5] };
-    else if ((m = l.match(/^\s+tokens: (.*)/))) { gen.push(...m[1].trim().split(/\s+/).map(Number)); render(); }
-    // resident protocol
-    else if ((m = l.match(/^P (\d+) (\d+) ([\d.]+)/))) { $('pre').textContent = fmt(+m[3]); tDec = performance.now(); st.base = 'decoding (reused ' + m[2] + ' of ' + m[1] + ' prompt tokens)'; st(st.base); }
-    else if ((m = l.match(/^T (.*)/))) { gen.push(...m[1].trim().split(/\s+/).map(Number)); passes++; render(); }
-    else if ((m = l.match(/^D (\d+) ([\d.]+) (\d+)/))) final = { n: +m[1], s: +m[2], tps: +m[1] / +m[2], passes: +m[3], tpp: +m[1] / +m[3] };
-    else if (l.trim()) { st.base = l.slice(0, 120); }
-  };
-  try {
-    ctl = new AbortController();
-    const r = await fetch('/chat?max=' + $('max').value, { method: 'POST', body: prompt.join(' '), signal: ctl.signal });
-    const rd = r.body.getReader(), td = new TextDecoder(); let buf = '';
-    for (;;) {
-      const { value, done: end } = await rd.read(); if (end) break;
-      buf += td.decode(value, { stream: true }); let i;
-      while ((i = buf.indexOf('\n\n')) >= 0) { const ev = buf.slice(0, i); buf = buf.slice(i + 2); if (ev.startsWith('data: ')) line(ev.slice(6)); }
-    }
-  } catch (e) { st('stopped'); }
-  clearInterval(tick);
-  if (gen.length) {
-    ctx = prompt.concat(gen); render();
-    if (final) { meta.textContent = `${final.n} tokens · ${fmt(final.tps)} tok/s · ${fmt(final.tpp, 2)} tok/pass · ${fmt((performance.now() - t0) / 1000)}s total`; st('done · ' + ctx.length + ' tokens in context'); }
-  } else { box.classList.remove('wait'); box.textContent = '(no reply) ' + (st.base || ''); }
-  busy = false; $('go').textContent = 'Send';
-}
-$('go').onclick = () => busy ? ctl && ctl.abort() : send();
-$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-$('new').onclick = () => { if (busy) return; ctx = []; $('log').innerHTML = ''; st('new chat'); };
 </script>
 </body></html>
