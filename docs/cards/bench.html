@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:1600px;height:900px;overflow:hidden;background:#060a08}
+body{font-family:"Inter Display",Inter,sans-serif;color:#f2f7f3}
+.card{display:none;position:relative;width:1600px;height:900px;padding:72px 88px 0;overflow:hidden;
+ background:radial-gradient(900px 600px at 85% 10%,rgba(34,197,94,.22),transparent 60%),radial-gradient(700px 500px at 0% 100%,rgba(22,163,74,.16),transparent 60%),#060a08}
+.card:target{display:block}
+.card::before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:40px 40px;pointer-events:none}
+.g{background:linear-gradient(100deg,#86efac,#22c55e 45%,#15803d);-webkit-background-clip:text;color:transparent}
+.k{font-weight:800;letter-spacing:-.035em;line-height:.95}
+.sub{font-size:40px;font-weight:600;color:#b9c7bd;letter-spacing:-.01em;line-height:1.2}
+.foot{position:absolute;left:88px;right:88px;bottom:44px;display:flex;align-items:center;gap:16px;font-size:26px;font-weight:600;color:#cfd9d2}
+.foot img{width:44px;height:44px}.foot .u{margin-left:auto;color:#86efac;background:rgba(6,10,8,.85);padding:8px 16px;border-radius:10px}
+.pill{display:inline-flex;align-items:center;gap:12px;padding:14px 26px;border-radius:99px;border:2px solid rgba(134,239,172,.45);background:rgba(34,197,94,.1);font-size:30px;font-weight:700;color:#dcfce7}
+.row{display:flex;gap:16px;flex-wrap:wrap}
+.bar{height:84px;border-radius:14px;display:flex;align-items:center;padding:0 28px;font-size:34px;font-weight:800;color:#06140b;white-space:nowrap}
+.lab{font-size:30px;font-weight:600;color:#cfd9d2;margin:0 0 12px}
+.grey{background:#2b3530;color:#e6ece8}.grn{background:linear-gradient(90deg,#15803d,#22c55e 60%,#86efac)}
+.step{display:flex;align-items:center;gap:22px;font-size:34px;font-weight:600;padding:12px 0}
+.step b{flex:none;width:52px;height:52px;border-radius:50%;background:#22c55e;color:#06140b;display:grid;place-items:center;font-size:28px}
+
+table{border-collapse:collapse;width:100%;font-size:36px}
+th{text-align:left;font-size:26px;font-weight:700;color:#86efac;letter-spacing:.02em;padding:0 18px 14px;border-bottom:2px solid rgba(134,239,172,.35)}
+td{padding:20px 18px;border-bottom:1px solid rgba(255,255,255,.08);color:#e6ece8;font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:800}
+tr.hi td{color:#06140b;background:linear-gradient(90deg,#22c55e,#86efac)}
+th.n{text-align:right}
+.hb{display:flex;align-items:center;gap:20px;margin:14px 0}
+.hb .l{width:470px;font-size:30px;font-weight:600;color:#cfd9d2;text-align:right}
+.hb .b{height:52px;border-radius:10px;display:flex;align-items:center;justify-content:flex-end;padding:0 16px;font-size:30px;font-weight:800}
+.tight td{padding:12px 18px}</style></head><body><section class="card" id="bench"><div class="k" style="font-size:72px">2-bit, <span class="g">not lobotomized</span></div><div class="sub" style="font-size:30px;margin-top:12px">Standard benchmarks, same prompts, greedy, against the full Qwen4 Q8.</div><table style="margin-top:30px;font-size:31px">{{rows:bench}}</table><div class="foot"><img src="logo.png">Qwen4-35B-A3B on a 2020 OnePlus Nord<span class="u">github.com/off-grid-ai/qwen4-phone</span></div></section>
+<section class="card" id="loops"><div class="k" style="font-size:72px">Loops? <span class="g">{{loops.phone8}} in {{loops.total}}</span></div><div class="sub" style="font-size:30px;margin-top:12px">Answers stuck repeating themselves, out of {{loops.total}} benchmark answers, greedy.</div><div style="margin-top:44px">{{bars:loops}}</div><div class="foot"><img src="logo.png">Qwen4-35B-A3B on a 2020 OnePlus Nord<span class="u">github.com/off-grid-ai/qwen4-phone</span></div></section>
+<section class="card" id="speedq"><div class="k" style="font-size:72px">Pick <span class="g">speed or quality</span></div><div class="sub" style="font-size:30px;margin-top:12px">Measured on the Nord today: two code prompts, two runs each. One setting on the phone.</div><table style="margin-top:36px">{{rows:speedq}}</table><div class="foot"><img src="logo.png">Qwen4-35B-A3B on a 2020 OnePlus Nord<span class="u">github.com/off-grid-ai/qwen4-phone</span></div></section>
+</body></html>

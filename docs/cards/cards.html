@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:1600px;height:900px;overflow:hidden;background:#060a08}
+body{font-family:"Inter Display",Inter,sans-serif;color:#f2f7f3}
+.card{display:none;position:relative;width:1600px;height:900px;padding:72px 88px 0;overflow:hidden;
+ background:radial-gradient(900px 600px at 85% 10%,rgba(34,197,94,.22),transparent 60%),radial-gradient(700px 500px at 0% 100%,rgba(22,163,74,.16),transparent 60%),#060a08}
+.card:target{display:block}
+.card::before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:40px 40px;pointer-events:none}
+.g{background:linear-gradient(100deg,#86efac,#22c55e 45%,#15803d);-webkit-background-clip:text;color:transparent}
+.k{font-weight:800;letter-spacing:-.035em;line-height:.95}
+.sub{font-size:40px;font-weight:600;color:#b9c7bd;letter-spacing:-.01em;line-height:1.2}
+.foot{position:absolute;left:88px;right:88px;bottom:44px;display:flex;align-items:center;gap:16px;font-size:26px;font-weight:600;color:#cfd9d2}
+.foot img{width:44px;height:44px}.foot .u{margin-left:auto;color:#86efac;background:rgba(6,10,8,.85);padding:8px 16px;border-radius:10px}
+.pill{display:inline-flex;align-items:center;gap:12px;padding:14px 26px;border-radius:99px;border:2px solid rgba(134,239,172,.45);background:rgba(34,197,94,.1);font-size:30px;font-weight:700;color:#dcfce7}
+.row{display:flex;gap:16px;flex-wrap:wrap}
+.bar{height:84px;border-radius:14px;display:flex;align-items:center;padding:0 28px;font-size:34px;font-weight:800;color:#06140b;white-space:nowrap}
+.lab{font-size:30px;font-weight:600;color:#cfd9d2;margin:0 0 12px}
+.grey{background:#2b3530;color:#e6ece8}.grn{background:linear-gradient(90deg,#15803d,#22c55e 60%,#86efac)}
+.step{display:flex;align-items:center;gap:22px;font-size:34px;font-weight:600;padding:12px 0}
+.step b{flex:none;width:52px;height:52px;border-radius:50%;background:#22c55e;color:#06140b;display:grid;place-items:center;font-size:28px}
+</style></head><body>
+
+
+
+<section class="card" id="hero" style="padding:0;background:radial-gradient(620px 620px at 1180px 470px,rgba(74,222,128,.55),rgba(22,163,74,.18) 45%,transparent 70%),radial-gradient(500px 400px at 1400px 820px,rgba(250,204,21,.18),transparent 70%),#050806">
+ <div style="position:absolute;left:88px;top:118px;width:820px">
+  <span class="pill" style="font-size:24px;padding:10px 22px"><img src="logo.png" style="width:30px;height:30px">OFF GRID AI · OPEN SOURCE</span>
+  <div class="k" style="font-size:96px;margin-top:30px;white-space:nowrap">Qwen4-35B<br>on a <span class="g">~$150 phone</span></div>
+  <div class="sub" style="margin-top:18px;font-size:30px;white-space:nowrap">Qwen4-35B-A3B · 100% on the phone · no GPU · no cloud</div>
+  <div style="margin-top:34px;padding:26px 34px;border-radius:24px;background:rgba(255,255,255,.05);border:1.5px solid rgba(134,239,172,.3);width:640px">
+   <div style="font-size:28px;font-weight:700;color:#e6ece8">OnePlus Nord, from 2020 <span style="color:#8a988f;font-weight:600">· 12 GB · ~$150</span></div>
+   <div style="display:flex;gap:56px;margin-top:16px">
+    <div><div class="k" style="font-size:72px;color:#4ade80">{{headline.tok_s}} tok/s</div><div style="font-size:22px;color:#a9b5ad;margin-top:6px">Writing code, on the phone's CPU</div></div>
+    <div><div class="k" style="font-size:72px;color:#facc15">{{headline.same_word_pct}}%</div><div style="font-size:22px;color:#a9b5ad;margin-top:6px">Same next word as the full model</div></div>
+   </div>
+  </div>
+  <div style="margin-top:22px;font-size:24px;color:#8a988f;font-weight:600">Snapdragon 765G · 6 years old · set up by your coding agent</div>
+ </div>
+ <div style="position:absolute;left:975px;top:16px;width:430px;height:906px;border-radius:66px;background:#000;border:12px solid #1c2420;box-shadow:0 0 0 2px #3d4a43,0 40px 120px rgba(0,0,0,.7),0 0 160px rgba(74,222,128,.4);transform:rotate(-6deg);overflow:hidden">
+  <img src="screen.png" style="width:100%;display:block">
+  <div style="position:absolute;top:12px;left:50%;transform:translateX(-50%);width:26px;height:26px;border-radius:50%;background:#000;box-shadow:0 0 0 3px #111"></div>
+ </div>
+ <div style="position:absolute;right:60px;bottom:40px;padding:10px 20px;border-radius:99px;border:1.5px solid rgba(250,204,21,.6);background:rgba(5,8,6,.8);font-size:22px;font-weight:700;color:#fde68a">github.com/off-grid-ai/qwen4-phone</div>
+</section>
+
+
+<section class="card" id="fits">
+ <div class="k" style="font-size:84px">How a <span class="g">35B model</span> fits on a phone</div>
+ <div class="sub" style="margin-top:14px;font-size:34px">Qwen4 only wakes a small part of itself for each word, so the rest can wait on storage.</div>
+ <div style="margin-top:36px;max-width:1420px">
+  <div class="lab">Parameters in the model</div><div class="bar grey" style="width:100%">35 billion</div>
+  <div class="lab" style="margin-top:26px">Parameters working on each word</div><div class="bar grn" style="width:9%">3B</div>
+  <div class="row" style="margin-top:34px"><span class="pill">Every expert squeezed to ~2 bits</span><span class="pill">The busiest ones stay in RAM</span><span class="pill">The rest load when needed</span></div>
+ </div>
+ <div class="foot"><img src="logo.png">Off Grid AI<span class="u">github.com/off-grid-ai/qwen4-phone</span></div>
+</section>
+
+<section class="card" id="speed">
+ <div class="k" style="font-size:84px"><span class="g">3 to 4 words</span> every pass</div>
+ <div class="sub" style="margin-top:18px">A small guesser writes ahead, and the model checks all of it at once.</div>
+ <div style="margin-top:70px;max-width:1420px">
+  <div class="lab">Words per pass, no guessing</div><div class="bar grey" style="width:26%">1</div>
+  <div class="lab" style="margin-top:34px">Words per pass, with the guesser</div><div class="bar grn" style="width:91%">3 to 4</div>
+ </div>
+ <div class="foot"><img src="logo.png">That's how a 2020 phone gets to {{headline.tok_s}} tokens a second<span class="u">github.com/off-grid-ai/qwen4-phone</span></div>
+</section>
+
+
+<section class="card" id="setup">
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:start">
+  <div>
+   <div class="k" style="font-size:84px">Set it up with <span class="g">one sentence</span></div>
+   <div class="sub" style="margin-top:22px">Plug in your phone, open your coding agent in the repo and say:</div>
+   <div style="margin-top:36px;padding:34px 38px;border-radius:28px 28px 28px 6px;background:linear-gradient(135deg,#16a34a,#22c55e);color:#04120a;font-size:44px;font-weight:800;line-height:1.2">"This is my phone. Get Qwen4 running on it."</div>
+  </div>
+  <div style="padding-top:10px">
+   <div class="lab">Your agent then</div>
+   <div class="step"><b>1</b>Checks your phone</div>
+   <div class="step"><b>2</b>Walks you through root</div>
+   <div class="step"><b>3</b>Downloads and fits the model</div>
+   <div class="step"><b>4</b>Starts an OpenAI-compatible server</div>
+   <div class="step"><b>5</b>Sets up Tailscale with you</div>
+   <div class="step"><b>6</b>Tests it against our answers</div>
+  </div>
+ </div>
+ <div class="foot"><img src="logo.png">Your phone, reachable from anywhere<span class="u">github.com/off-grid-ai/qwen4-phone</span></div>
+</section>
+</body></html>

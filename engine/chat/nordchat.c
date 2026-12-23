@@ -287,7 +287,7 @@ typedef struct { int fd; int (*on_toks)(void *, const int *, int); int (*on_stat
                  int ngen, passes, drafted, accepted, n_reused; double prefill_s, decode_s, load_s; char err[256];  char samp[200];   /* "S ..." line for the engine (sampling), empty = greedy */ char lora[48];   /* "L <id> <scale>": the request's adapter (llama-server "lora" field), -1 = none */} Run;
 static int parse_ids(const char *s, int *out, int max) { int n = 0; char *e; while (*s && n < max) { long v = strtol(s, &e, 10); if (e == s) { s++; continue; } out[n++] = v; s = e; } return n; }
 static int engine_run(Run *r, const int *ids, int n, int max, const Img *img, int nimg) {
-    char line[65536]; int gone = 0;
+    char line[65536]; int gone = 0, told = 0;
     if (has_serve()) {
         if (res_pid <= 0 || waitpid(res_pid, NULL, WNOHANG) != 0) {
             res_kill(); r->on_status(r->u, "loading the model (resident engine)");
@@ -311,7 +311,8 @@ static int engine_run(Run *r, const int *ids, int n, int max, const Img *img, in
             if (line[0] == 'P' && line[1] == ' ') { int np = n; sscanf(line + 2, "%d %d %lf", &np, &r->n_reused, &r->prefill_s); if (r->on_prefill && !gone && r->on_prefill(r->u, np, r->n_reused, r->prefill_s)) gone = 1; { char wb[96]; snprintf(wb, sizeof wb, "P %d %d %.2f", np, r->n_reused, r->prefill_s); wcast(wb); } }
             else if (line[0] == 'T' && line[1] == ' ') { int k = parse_ids(line + 2, t, 4096); r->ngen += k; r->passes++; wcast_ids('T', t, k); if (!gone && r->on_toks(r->u, t, k)) gone = 1; }   // keep draining
             else if (line[0] == 'E' && line[1] == ' ') snprintf(r->err, sizeof r->err, "%s", line + 2);
-            else if (line[0] == 'D' && line[1] == ' ') { int ng; sscanf(line + 2, "%d %lf %d %d %d", &ng, &r->decode_s, &r->passes, &r->drafted, &r->accepted); { char wb[128]; snprintf(wb, sizeof wb, "D %d %.2f %d", r->ngen, r->decode_s, r->passes); wcast(wb); } break; }
+            if (gone && !told) { told = 1; wall(res_in, "X\n", 2); }   // client left: tell the engine to stop this reply
+            if (line[0] == 'D' && line[1] == ' ') { int ng; sscanf(line + 2, "%d %lf %d %d %d", &ng, &r->decode_s, &r->passes, &r->drafted, &r->accepted); { char wb[128]; snprintf(wb, sizeof wb, "D %d %.2f %d", r->ngen, r->decode_s, r->passes); wcast(wb); } break; }
         }
         if (feof(res_out)) { res_kill(); snprintf(r->err, sizeof r->err, "engine exited"); return -1; }
         if (!r->ngen && r->err[0]) return -1;
@@ -524,6 +525,7 @@ static int parse_calls(const char *all, Sb *out, size_t *content_len) {
     }
     sb_str(out, "]"); return nc;
 }
+static int g_think;   // request asked for thinking (chat_template_kwargs.enable_thinking or enable_thinking)
 static int build_prompt(J *msgs, J *tools, int *ids, int cap, Img *img, int *nimg, char *err, size_t errn) {
     int n = 0; static const int nl = 198; (void)cap; *nimg = 0;
     char *tt = tools_text(tools); int first = 1;
@@ -566,7 +568,9 @@ static int build_prompt(J *msgs, J *tools, int *ids, int cap, Img *img, int *nim
         ids[n++] = IM_END; ids[n++] = nl; free(txt);
     }
     free(tt);
-    ids[n++] = IM_START; ids[n++] = 74455; ids[n++] = nl; ids[n++] = 248068; ids[n++] = 271; ids[n++] = 248069; ids[n++] = 271;
+    ids[n++] = IM_START; ids[n++] = 74455; ids[n++] = nl; ids[n++] = 248068;
+    if (g_think) ids[n++] = nl;                                  // <think>\n : the model thinks, then closes </think>
+    else { ids[n++] = 271; ids[n++] = 248069; ids[n++] = 271; }   // <think>\n\n</think>\n\n : thinking off
     return n;
 }
 
@@ -581,6 +585,7 @@ static int oai_chunk(Oai *o, const char *delta_json, const char *finish, const c
 static int oai_toks(void *u, const int *t, int k) {
     Oai *o = u; unsigned char buf[16384]; int n = 0;
     if (!o->tfirst) o->tfirst = now();
+    { char c; if (recv(o->fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0) return 1; }   // client closed the connection: stop
     for (int i = 0; i < k; i++) {
         o->gen[o->ngen++] = t[i];
         if (t[i] == IM_END || t[i] == 248044) continue;
@@ -612,6 +617,7 @@ static void chat_completions(int fd, const char *body) {
     // one engine: requests take turns (SAM's planner, actor and checker share it). NORDCHAT_BUSY503=1: refuse instead (phone UI)
     if (getenv("NORDCHAT_BUSY503") ? pthread_mutex_trylock(&eng_mu) : pthread_mutex_lock(&eng_mu)) { respond(fd, 503, "application/json", "{\"error\":{\"message\":\"nord is busy with another reply\"}}"); jfree(req); return; }
     int cap = strlen(body) + 4096 + MAXIMG * 4096; int *ids = malloc(4 * cap); Img img[MAXIMG]; int nimg = 0; char ierr[400] = "";
+    { J *kw = jget(req, "chat_template_kwargs"), *et = kw ? jget(kw, "enable_thinking") : NULL; if (!et) et = jget(req, "enable_thinking"); g_think = et && et->type == 1 && et->num; }
     double ti = now(); int n = build_prompt(msgs, jget(req, "tools"), ids, cap, img, &nimg, ierr, sizeof ierr); double img_s = now() - ti; int img_tok = 0;
     for (int k = 0; k < nimg; k++) img_tok += img[k].nx * img[k].ny;
     if (n < 0) { pthread_mutex_unlock(&eng_mu); char e[700], m[500]; jesc(m, sizeof m, (unsigned char *)ierr, strlen(ierr)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"%s\",\"type\":\"invalid_request_error\"}}", m); respond(fd, 400, "application/json", e); free(ids); jfree(req); return; }
@@ -654,6 +660,14 @@ static void chat_completions(int fd, const char *body) {
         char e[512], m[300]; jesc(m, sizeof m, (unsigned char *)r.err, strlen(r.err)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"nord: %s\",\"type\":\"server_error\"}}", m);
         if (stream) event(fd, e); else respond(fd, 503, "application/json", e);
     } else if (rc == 0) {
+        char *reason = NULL;   // thinking on: text before </think> goes to reasoning_content, the rest is the reply
+        if (g_think && !stream) {
+            char *ce = strstr(o.all, "</think>"); size_t rl = ce ? (size_t)(ce - o.all) : o.alen; const char *rest = ce ? ce + 8 : o.all + o.alen;
+            while (rl && (o.all[rl - 1] == '\n' || o.all[rl - 1] == ' ')) rl--;
+            reason = malloc(rl * 6 + 16); jesc(reason, rl * 6 + 16, (unsigned char *)o.all, rl);
+            while (*rest == '\n' || *rest == ' ') rest++;
+            size_t k = strlen(rest); memmove(o.all, rest, k + 1); o.alen = k;
+        }
         Sb calls = { 0 }; size_t clen = o.alen; int ncall = parse_calls(o.all, &calls, &clen);
         const char *fin = ncall ? "tool_calls" : stopped ? "stop" : "length";
         if (stream) {
@@ -665,12 +679,12 @@ static void chat_completions(int fd, const char *body) {
             char f[32]; snprintf(f, sizeof f, "\"%s\"", fin); oai_chunk(&o, "{}", f, extra); event(fd, "[DONE]");
         } else {
             char *e = malloc(clen * 6 + 64); jesc(e, clen * 6 + 64, (unsigned char *)o.all, clen);
-            char *b = malloc(clen * 6 + calls.n + 2048);
-            if (ncall) sprintf(b, "{\"id\":\"chatcmpl-nord\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":\"" MODEL_ID "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":%s%s%s,\"tool_calls\":%s},\"finish_reason\":\"tool_calls\"}]%s}",
-                    o.created, clen ? "\"" : "null", clen ? e : "", clen ? "\"" : "", calls.s, extra);
-            else sprintf(b, "{\"id\":\"chatcmpl-nord\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":\"" MODEL_ID "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"%s\"},\"finish_reason\":\"%s\"}]%s}",
-                    o.created, e, fin, extra);
-            respond(fd, 200, "application/json", b); free(e); free(b);
+            char *b = malloc(clen * 6 + calls.n + 2048 + (reason ? strlen(reason) : 0));
+            if (ncall) sprintf(b, "{\"id\":\"chatcmpl-nord\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":\"" MODEL_ID "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\"%s%s%s,\"content\":%s%s%s,\"tool_calls\":%s},\"finish_reason\":\"tool_calls\"}]%s}",
+                    o.created, reason ? ",\"reasoning_content\":\"" : "", reason ? reason : "", reason ? "\"" : "", clen ? "\"" : "null", clen ? e : "", clen ? "\"" : "", calls.s, extra);
+            else sprintf(b, "{\"id\":\"chatcmpl-nord\",\"object\":\"chat.completion\",\"created\":%ld,\"model\":\"" MODEL_ID "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\"%s%s%s,\"content\":\"%s\"},\"finish_reason\":\"%s\"}]%s}",
+                    o.created, reason ? ",\"reasoning_content\":\"" : "", reason ? reason : "", reason ? "\"" : "", e, fin, extra);
+            respond(fd, 200, "application/json", b); free(e); free(b); free(reason);
         }
         free(calls.s);
     }

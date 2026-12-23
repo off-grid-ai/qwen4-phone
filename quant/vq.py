@@ -93,7 +93,9 @@ def weighted_kmeans(V, Wt, K, iters, init=None, seed=0):
         C = torch.where(den > 0, num / den.clamp_min(1e-30), C)
         if empty.any():  # re-seed dead codewords on worst-served points
             r = ((V - C[a]) ** 2 * Wt).sum(1)
-            far = torch.topk(r, int(empty.sum())).indices
+            ne_ = int(empty.sum()); far = torch.topk(r, min(ne_, N)).indices
+            if ne_ > N:   # fewer points than dead codewords: repeat the worst-served points
+                far = far[torch.arange(ne_, device=far.device) % far.numel()]
             C[empty] = V[far]
     return C
 

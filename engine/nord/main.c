@@ -3,6 +3,7 @@
 //   nord -m MODEL --bench NGEN [--ref R]   greedy decode NGEN tokens after the ref prompt (or token 760), tok/s + per-op profile
 // options: -t THREADS, --cpus 7,6,0,1,2,3,4,5, --ctx N, --batch N (tokens per forward for the prompt)
 #define _GNU_SOURCE
+#include <poll.h>
 #include "nord.h"
 #include "draft.h"
 #include "nord_api.h"
@@ -26,7 +27,11 @@ static int argmax(const float *x, int n) { int b = 0; for (int i = 1; i < n; i++
 // pass; "D <n_gen> <decode_s> <passes> <drafted> <accepted>"; "E <message>" before a "D 0 0 0 0 0" on failure.
 // Prompt cache, drafting and their environment switches: engine.c.
 static void sv_prefill(void *u, int n, int keep, double s) { (void)u; printf("P %d %d %.2f\n", n, keep, s); }
-static int sv_tokens(void *u, const int *ids, int n) { (void)u; printf("T"); for (int i = 0; i < n; i++) printf(" %d", ids[i]); printf("\n"); fflush(stdout); return 0; }
+static int sv_tokens(void *u, const int *ids, int n) {
+    (void)u; printf("T"); for (int i = 0; i < n; i++) printf(" %d", ids[i]); printf("\n"); fflush(stdout);
+    struct pollfd pf = { 0, POLLIN, 0 }; char cl[16];   // X from the server = the client left: stop this reply now
+    return poll(&pf, 1, 0) > 0 && (!fgets(cl, sizeof cl, stdin) || cl[0] == 'X');
+}
 static void sv_error(void *u, const char *msg) { (void)u; printf("E %s\n", msg); }
 static int serve_main(const NordConfig *c) {
     char err[300]; NordEngine *e = nord_open(c, err, sizeof err);

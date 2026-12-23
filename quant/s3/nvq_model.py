@@ -1,3 +1,4 @@
+import os
 """Stage 3: torch Qwen4-35B-A3B (transformers qwen4_exp) built from the llama.cpp gguf, with NVQ2 experts whose
 continuous parameters (codebooks, row scales D, 4-bit group scales) are trainable while the codes stay fixed.
 
@@ -176,6 +177,85 @@ class NVQTensor(nn.Module):
         return torch.cat([books.expand(self.E, -1), rows.reshape(self.E, -1)], -1).cpu().numpy()
 
 
+class VQTensor(nn.Module):
+    """One dXkY tier group (experts sharing one set of 16 books) from NVQ3 blobs. Trainable like NVQTensor: books,
+    logD, s (STE 1..16); fixed: book ids and codes (one code per d-tuple)."""
+
+    def __init__(self, blobs: np.ndarray, code: int, M: int, K: int, train_s: bool = True):
+        super().__init__()
+        import nvq3_fmt
+        d, k = nvq3_fmt.fmt_dk(code)
+        b = torch.from_numpy(np.ascontiguousarray(blobs))
+        E = b.shape[0]; nb = 16 * d * 2 ** k; ng = K // 64
+        self.E, self.M, self.K, self.d, self.k, self.code = E, M, K, d, k, code
+        self.books = nn.Parameter(b[0, :nb].view(torch.int8).float().view(16, d, 2 ** k).permute(0, 2, 1).contiguous())  # (16,K,d)
+        rows = b[:, nb:].reshape(E, M, -1)
+        D = rows[:, :, :2].contiguous().view(torch.float16).float().squeeze(-1)
+        meta = rows[:, :, 2:2 + ng]
+        self.logD = nn.Parameter(torch.log(D.abs().clamp_min(1e-12)))
+        self.register_buffer('dsign', torch.sign(D) + (D == 0).float())
+        self.s = nn.Parameter(((meta & 15) + 1).float(), requires_grad=train_s)
+        self.register_buffer('book', (meta >> 4).contiguous())
+        codes = nvq3_fmt.unpack_bits(rows[:, :, 2 + ng:], k, K // d)
+        self.register_buffer('codes', codes.to(torch.int16 if k > 8 else torch.uint8).contiguous())
+
+    def weight(self, es=None, dtype=torch.bfloat16) -> torch.Tensor:
+        sel = slice(None) if es is None else es
+        nk = 2 ** self.k
+        table = self.books.reshape(16 * nk, self.d).to(dtype)
+        tpg = 64 // self.d
+        base = (self.book[sel].to(torch.int32) * nk).repeat_interleave(tpg, -1)        # (e,M,K/d)
+        W = F.embedding(base + self.codes[sel].to(torch.int32), table)                 # (e,M,K/d,d)
+        s = self.s[sel].to(dtype)
+        sq = s + (torch.clamp(torch.round(s), 1, 16) - s).detach()
+        W = W.reshape(W.shape[0], self.M, self.K // 64, 64) * (sq * (torch.exp(self.logD[sel]) * self.dsign[sel]).unsqueeze(-1).to(dtype)).unsqueeze(-1)
+        return W.reshape(W.shape[0], self.M, self.K).to(dtype)
+
+    @torch.no_grad()
+    def export_blob(self) -> np.ndarray:
+        import nvq3_fmt
+        b = self.books.detach().float(); sb = float(b.abs().max()) / 127.0
+        books = torch.round(b / sb).clamp(-127, 127)
+        D = (torch.exp(self.logD) * self.dsign * sb).half()
+        s = torch.clamp(torch.round(self.s), 1, 16)
+        return nvq3_fmt.pack(books, D, s, self.book, self.codes.long(), self.d, self.k).cpu().numpy()
+
+
+class MixedTensor(nn.Module):
+    """One expert tensor (E experts) from an NVQ3 file: groups of experts with identical format and books."""
+
+    def __init__(self, m, dr, ti, E, M, K, train_s=True):
+        super().__init__()
+        groups = {}
+        for e in range(E):
+            code, off, nb = dr[(ti, e)]
+            d_, k_ = (2, 4) if code == 1 else (code >> 4, code & 15)
+            hb = 512 if code == 1 else 16 * d_ * 2 ** k_
+            groups.setdefault((code, bytes(m[off:off + hb])), []).append(e)
+        self.parts = nn.ModuleList(); self.idx = []
+        for (code, _), es in groups.items():
+            bl = np.stack([np.asarray(m[dr[(ti, e)][1]: dr[(ti, e)][1] + dr[(ti, e)][2]]) for e in es])
+            self.parts.append(NVQTensor(bl.reshape(-1), len(es), M, K, train_s) if code == 1 else VQTensor(bl, code, M, K, train_s))
+            self.idx.append(es)
+        order = [e for es in self.idx for e in es]
+        inv = torch.empty(E, dtype=torch.long); inv[torch.tensor(order)] = torch.arange(E)
+        self.register_buffer('inv', inv)
+        self.E, self.M, self.K = E, M, K
+
+    def weight(self, es=None, dtype=torch.bfloat16):
+        W = torch.cat([p.weight(None, dtype) for p in self.parts], 0)[self.inv]
+        return W if es is None else W[es]
+
+    @torch.no_grad()
+    def export_blobs(self):
+        """-> {expert: (code, uint8 blob)}"""
+        out = {}
+        for p, es in zip(self.parts, self.idx):
+            bl = p.export_blob().reshape(len(es), -1); code = getattr(p, 'code', 1)
+            for j, e in enumerate(es): out[e] = (code, bl[j])
+        return out
+
+
 def read_nvq_experts(path: str):
     v = np.memmap(path, np.uint8, 'r')
     magic, ver, nl, ne = struct.unpack_from('<4sIII', v, 0)
@@ -238,6 +318,17 @@ class NVQExperts(nn.Module):
         return out
 
 
+class NVQ3Experts(NVQExperts):
+    def __init__(self, path_or_m, L: int, act, train_s=True):
+        nn.Module.__init__(self)
+        import nvq3_fmt
+        m, shapes, dr, nl, ne = path_or_m if isinstance(path_or_m, tuple) else nvq3_fmt.read_nvq3(path_or_m)
+        mk = lambda ti: MixedTensor(m, dr, L * 3 + ti, ne, *shapes[L * 3 + ti], train_s)
+        self.gate, self.up, self.down = mk(0), mk(1), mk(2)
+        self.num_experts = ne
+        self.act_fn = act
+
+
 # ---------------------------------------------------------------- PLE table on the CPU
 class TableGather(nn.Module):
     """replaces the 160M x 128 nn.Embedding: rows gathered from the gguf memmap (Q8_0) on the CPU."""
@@ -284,6 +375,7 @@ def text_config():
     sig = inspect.signature(Qwen4ExpTextConfig.__init__).parameters
     cfg = Qwen4ExpTextConfig(**{k: v for k, v in tc.items() if k in sig})
     cfg._attn_implementation = 'sdpa'
+    if os.environ.get('NORD_TOPK'): cfg.num_experts_per_tok = int(os.environ['NORD_TOPK'])   # as the phone's NORD_TOPK
     return cfg
 
 
@@ -350,7 +442,12 @@ def build(nvq_path: str, device='cuda', dtype=torch.bfloat16, train_s=True, gguf
     with torch.device('meta'):
         model = HF.Qwen4ExpForCausalLM(cfg)
     m = model.model
-    v, ents, nl, ne = read_nvq_experts(nvq_path)
+    nvq3 = open(nvq_path, 'rb').read(4) == b'NVQ3'
+    if nvq3:
+        import nvq3_fmt
+        N3 = nvq3_fmt.read_nvq3(nvq_path)
+    else:
+        v, ents, nl, ne = read_nvq_experts(nvq_path)
     act = m.layers[0].mlp.experts.act_fn
     for layer in m.layers:                                      # drop the big meta tensors before allocation
         layer.mlp.experts = nn.Module()                         # 64 GB of dense experts -> NVQ2 below
@@ -359,7 +456,7 @@ def build(nvq_path: str, device='cuda', dtype=torch.bfloat16, train_s=True, gguf
     model = model.to(dtype)                                     # still meta: sets the dense dtype
     model.to_empty(device=device)                               # allocate dense weights on the device
     for L, layer in enumerate(m.layers):
-        layer.mlp.experts = NVQExperts(v, ents, L, ne, act, train_s).to(device)
+        layer.mlp.experts = (NVQ3Experts(N3, L, act, train_s) if nvq3 else NVQExperts(v, ents, L, ne, act, train_s)).to(device)
         if layer.ple is not None:
             layer.ple.ple_embedding.ngram_embedding = TableGather(G['per_layer_token_embd.weight'], device)
     P = dict(model.named_parameters()); B = dict(model.named_buffers())
@@ -463,7 +560,7 @@ def reinit_buffers(model, cfg, device):
     """to_empty() leaves buffers uninitialised: rebuild them with the modules' own constructors on the CPU."""
     for name, mod in model.named_modules():
         bufs = dict(mod.named_buffers(recurse=False))
-        if not bufs or isinstance(mod, (NVQTensor, TableGather)):
+        if not bufs or isinstance(mod, (NVQTensor, VQTensor, MixedTensor, TableGather)):
             continue
         cls = type(mod)
         if cls is HF.Qwen4ExpTextRotaryEmbedding:

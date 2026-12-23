@@ -927,7 +927,7 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
         }
     {   // NORD_COLDLAST: order unique experts hot (in arena) first, flash-backed last, so cold reads land while hot ones compute
         static int cl = -1; if (cl < 0) cl = getenv("NORD_COLDLAST") ? atoi(getenv("NORD_COLDLAST")) : 0;
-        if (cl && L->e_gate[0].fmt == NF_NVQ2 && U > 1) {
+        if (cl && L->nvq_exps && U > 1) {
             int perm[8 * MAXT], np_ = 0, inv[8 * MAXT];
             for (int pass = 0; pass < 2; pass++) for (int u = 0; u < U; u++) if ((nord_ptr_in_arena(L->e_gate[ue[u]].data) != 0) == (pass == 0)) perm[np_++] = u;
             int ue2[8 * MAXT], un2[8 * MAXT]; static int ut2[8 * MAXT][MAXT];
@@ -936,11 +936,11 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
             for (int t = 0; t < N; t++) for (int k = 0; k < KU; k++) if (slot_u[t][k] >= 0) slot_u[t][k] = inv[slot_u[t][k]];
         }
     }
-    if (L->e_gate[0].fmt == NF_NVQ2)   // experts left on flash (--nvq-hot): start reading the picked ones now
+    if (L->nvq_exps)   // experts left on flash (--nvq-hot): start reading the picked ones now
         for (int u = 0; u < U; u++) {
             const Mat *ms[3] = { &L->e_gate[ue[u]], &L->e_up[ue[u]], &L->e_down[ue[u]] };
             for (int k = 0; k < 3; k++) if (!nord_ptr_in_arena(ms[k]->data)) {
-                uintptr_t a0 = (uintptr_t)ms[k]->data & ~(uintptr_t)4095, a1 = (uintptr_t)ms[k]->data + 512 + (size_t)ms[k]->M * ms[k]->stride;
+                uintptr_t a0 = (uintptr_t)ms[k]->data & ~(uintptr_t)4095, a1 = (uintptr_t)ms[k]->data + nvq_blob_bytes(ms[k]);
                 madvise((void *)a0, a1 - a0, MADV_WILLNEED); nord_cold_hits++;
             }
         }

@@ -20,7 +20,8 @@ static uint8_t *huge_base; static size_t huge_size, huge_used;
 static uint8_t *norm_base; static size_t norm_size, norm_used;
 
 static void arena_init(size_t total, bool verbose) {
-    size_t G = 1ul << 30, ng = (total + G - 1) / G;
+    // whole 1 GB pages only: the remainder goes to normal (THP) memory, so a 1.2 GB arena costs 1 page, not 2
+    size_t G = 1ul << 30, ng = getenv("NORD_HUGE_CEIL") ? (total + G - 1) / G : total / G;
     for (size_t n = ng; n > 0; n--) {
         void *p = mmap(0, n * G, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_1GB, -1, 0);
         if (p != MAP_FAILED) { huge_base = p; huge_size = n * G; break; }
@@ -191,14 +192,49 @@ const char *nord_expmap_path;    // --expmap: int32 L, E, then L*E source expert
 // NVQ2 expert side file (quant/nvq_convert.py): "NVQ2" u32 ver, u32 n_layer, u32 n_expert, then per (layer, gate/up/down):
 // u32 M, u32 K, u64 offset, u64 bytes_per_expert; expert blob = 512 B codebooks + M rows of (2 + K/64 + K/4) bytes
 typedef struct { uint32_t M, K; uint64_t off, bpe; } NvqEnt;
+// NVQ3 (mixed bit-widths, quant/nvq3_pack.py): "NVQ3" u32 ver=1, u32 n_layer, u32 n_expert, then n_layer*3 x {u32 M, u32 K}
+// (gate, up, down per layer), then n_layer*3*n_expert x Nvq3Exp (tensor-major, expert-minor): each expert has its own format
+// code, row stride, offset and byte count. Format codes: 1 = NVQ2 (V2K4-F16, the same blob as an NVQ2 file's expert).
+typedef struct { uint8_t fmt, pad[3]; uint32_t stride; uint64_t off, bytes; } Nvq3Exp;
+typedef struct { uint32_t M, K; } Nvq3Ten;
 const char *nord_nvq_rank_path; int nord_nvq_hot;   // --nvq-rank FILE --nvq-hot N: the N hottest experts per layer in RAM, the rest on flash
 static int *nvq_rank, nvq_rank_E;
 int nord_ptr_in_arena(const void *p);
 static GGUF nvf; static int have_nvq, nvq_L, nvq_E; static const NvqEnt *nvq_ent; static int *nvq_map, nvq_map_E;
+static int nvq_ver;   // 2 = NVQ2 (one format per tensor), 3 = NVQ3 (per-expert format)
+static const Nvq3Ten *nvq3_ten; static const Nvq3Exp *nvq3_exp;
+// one expert matrix (layer il, k = 0 gate / 1 up / 2 down, source expert se) as a Mat whose data points into the file mapping
+static Mat nvq_mat(int il, int k, int se, size_t *bytes) {
+    if (nvq_ver == 2) {
+        const NvqEnt *en = &nvq_ent[il * 3 + k];
+        *bytes = en->bpe;
+        Mat w = { NF_NVQ2, (int)en->M, (int)en->K, (uint8_t *)nvf.map + en->off + (size_t)se * en->bpe, 2 + en->K / 64 + en->K / 4 };
+        return w;
+    }
+    const Nvq3Ten *tn = &nvq3_ten[il * 3 + k]; const Nvq3Exp *ex = &nvq3_exp[((size_t)il * 3 + k) * nvq_E + se];
+    int fmt;
+    switch (ex->fmt) {
+        case 1: fmt = NF_NVQ2; if (ex->stride != 2 + tn->K / 64 + tn->K / 4) { fprintf(stderr, "NVQ3: bad NVQ2 stride L%d k%d e%d\n", il, k, se); exit(1); } break;
+        default: fprintf(stderr, "NVQ3: unknown expert format %d (L%d k%d e%d)\n", ex->fmt, il, k, se); exit(1);
+    }
+    *bytes = ex->bytes;
+    Mat w = { fmt, (int)tn->M, (int)tn->K, (uint8_t *)nvf.map + ex->off, (int)ex->stride };
+    return w;
+}
+static void nvq_hot_mask(int il, int E, uint8_t *hot) {   // 1 = expert e (loaded index) is held in RAM
+    memset(hot, 1, E);
+    if (nvq_rank && nord_nvq_hot < E) { memset(hot, 0, E); for (int r = 0; r < nord_nvq_hot; r++) hot[nvq_rank[il * nvq_rank_E + r]] = 1; }
+}
 static int nvq_open(const char *path) {
     if (gguf_open_raw(&nvf, path)) return -1;
-    if (memcmp(nvf.map, "NVQ2", 4)) { fprintf(stderr, "%s: not an NVQ2 file\n", path); return -1; }
+    if (!memcmp(nvf.map, "NVQ2", 4)) nvq_ver = 2;
+    else if (!memcmp(nvf.map, "NVQ3", 4)) nvq_ver = 3;
+    else { fprintf(stderr, "%s: not an NVQ2/NVQ3 file\n", path); return -1; }
     const uint32_t *h = (const uint32_t *)(nvf.map + 4); nvq_L = h[1]; nvq_E = h[2]; nvq_ent = (const NvqEnt *)(nvf.map + 16);
+    if (nvq_ver == 3) {
+        if (h[0] != 1) { fprintf(stderr, "%s: NVQ3 version %u not supported\n", path, h[0]); return -1; }
+        nvq3_ten = (const Nvq3Ten *)(nvf.map + 16); nvq3_exp = (const Nvq3Exp *)(nvf.map + 16 + (size_t)nvq_L * 3 * sizeof(Nvq3Ten));
+    }
     if (nord_expmap_path) {
         FILE *f = fopen(nord_expmap_path, "rb"); int hl[2]; if (!f || fread(hl, 4, 2, f) != 2) { perror(nord_expmap_path); return -1; }
         nvq_map_E = hl[1]; nvq_map = malloc(sizeof(int) * hl[0] * hl[1]); if (fread(nvq_map, 4, (size_t)hl[0] * hl[1], f) != (size_t)hl[0] * hl[1]) return -1; fclose(f);
@@ -286,9 +322,15 @@ int model_load(Model *m, const char *path, bool verbose) {
     }
     if (have_xg) for (int i = 0; i < xg.n_t; i++) if (xg_kind(xg.t[i].name)) total += xg.t[i].nbytes + 128;
     if (have_nvq) {
-        int E = nvq_map ? nvq_map_E : nvq_E;
-        int EH = nvq_rank && nord_nvq_hot < E ? nord_nvq_hot : E;   // cold experts stay in the file mapping
-        for (int i = 0; i < nvq_L * 3; i++) total += (size_t)EH * (nvq_ent[i].bpe + 128) + 128;
+        int E = nvq_map ? nvq_map_E : nvq_E;   // cold experts stay in the file mapping and take no arena
+        uint8_t hot[1024];
+        for (int il = 0; il < nvq_L; il++) {
+            nvq_hot_mask(il, E, hot);
+            for (int k = 0; k < 3; k++) {
+                for (int e = 0; e < E; e++) if (hot[e]) { size_t b; nvq_mat(il, k, nvq_map ? nvq_map[il * nvq_map_E + e] : e, &b); total += b + 128; }
+                total += 128;
+            }
+        }
     }
     arena_init(total, verbose);
 
@@ -355,18 +397,20 @@ int model_load(Model *m, const char *path, bool verbose) {
             int E = nvq_map ? nvq_map_E : nvq_E; m->n_expert = E;
             L->e_gate = calloc(E, sizeof(Mat)); L->e_up = calloc(E, sizeof(Mat)); L->e_down = calloc(E, sizeof(Mat));
             Mat *ms[3] = { L->e_gate, L->e_up, L->e_down };
-            uint8_t hot[1024]; memset(hot, 1, sizeof hot);
-            if (nvq_rank && nord_nvq_hot < E) { memset(hot, 0, sizeof hot); for (int r = 0; r < nord_nvq_hot; r++) hot[nvq_rank[il * nvq_rank_E + r]] = 1; }
+            uint8_t hot[1024]; nvq_hot_mask(il, E, hot);
+            L->nvq_exps = 1;
             for (int k = 0; k < 3; k++) {
-                const NvqEnt *en = &nvq_ent[il * 3 + k];
                 for (int e = 0; e < E; e++) {
                     int se = nvq_map ? nvq_map[il * nvq_map_E + e] : e;
-                    uint8_t *dst;
-                    if (!hot[e]) dst = (uint8_t *)nvf.map + en->off + (size_t)se * en->bpe;   // cold: read from flash on use
-                    else { dst = arena_alloc(en->bpe); memcpy(dst, nvf.map + en->off + (size_t)se * en->bpe, en->bpe); }
-                    Mat w = { NF_NVQ2, (int)en->M, (int)en->K, dst, 2 + en->K / 64 + en->K / 4 }; ms[k][e] = w;
+                    size_t b; Mat w = nvq_mat(il, k, se, &b);   // cold: data stays in the file mapping, read from flash on use
+                    if (hot[e]) { uint8_t *dst = arena_alloc(b); memcpy(dst, w.data, b); w.data = dst; }
+                    ms[k][e] = w;
                 }
             }
+            // gate/up share one activation quantization per layer (forward.c quantizes x for e_gate[0]'s type)
+            for (int e = 1; e < E; e++)
+                if (mat_act_type(&L->e_gate[e]) != mat_act_type(&L->e_gate[0]) || mat_act_type(&L->e_up[e]) != mat_act_type(&L->e_gate[0])) {
+                    fprintf(stderr, "NVQ3: L%d expert %d gate/up activation type differs from expert 0\n", il, e); exit(1); }
             if (verbose && il % 10 == 9) fprintf(stderr, "  loaded %d layers (%.1fs)\n", il + 1, now_sec() - t0);
             continue;
         }

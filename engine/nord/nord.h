@@ -57,6 +57,8 @@ typedef struct {
 } Mat;
 
 int mat_act_type(const Mat *m);
+// bytes of one NVQ expert blob (codebooks + rows), for flash prefetch of cold experts
+static inline size_t nvq_blob_bytes(const Mat *m) { return 512 + (size_t)m->M * m->stride; }
 
 // Quantized activations for up to NORD_MAXT tokens; per-token pointers so expert routing can gather for free.
 typedef struct {
@@ -107,6 +109,7 @@ typedef struct {
     float *shexp_gate_inp; // [n_embd]
     Mat sh_gate, sh_up, sh_down;
     Mat *e_gate, *e_up, *e_down;  // per expert
+    int nvq_exps;                 // experts from an NVQ2/NVQ3 side file (cold ones may be flash-backed)
 } Layer;
 
 typedef struct {
