@@ -1,4 +1,4 @@
-SRC = main.c engine.c sample.c model.c forward.c kernels.c kernels_avx2.c quant.c gguf.c pool.c draft.c gpuglue.c dspglue.c
+SRC = main.c engine.c sample.c model.c forward.c kernels.c kernels_avx2.c quant.c gguf.c pool.c draft.c gpuglue.c dspglue.c lora.c
 NDK ?= $(HOME)/Android/Sdk/ndk/30.0.16248370
 ACC = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang
 all: nord-host nord-android
