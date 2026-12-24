@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One command: any MoE GGUF (+ imatrix) -> one standard GGUF whose routed experts are NVQ2 (ggml type 44).
+"""One command: any MoE GGUF (+ imatrix) -> one standard GGUF whose routed experts are NVQ2 (ggml type 142).
 
   python gguf_to_nvq2.py SRC.gguf OUT.gguf --imatrix IMAT.gguf [options]
 
@@ -200,7 +200,7 @@ def main():
     size = os.path.getsize(out)
     if not a.keep_work:
         shutil.rmtree(work)
-    n_all, n_nvq = p['n_all'], p['n_exp_w']        # gguf-py cannot read type 44, so no re-read of OUT
+    n_all, n_nvq = p['n_all'], p['n_exp_w']        # gguf-py cannot read type 142, so no re-read of OUT
     res = dict(out=out, GB=round(size / GB, 3), GiB=round(size / 2**30, 3),
                expert_tensors_nvq2=summ['tensors'], expert_weights_B=round(n_nvq / 1e9, 3),
                expert_bpw_codes=round(summ['expert_bpw_excl_books'], 4),

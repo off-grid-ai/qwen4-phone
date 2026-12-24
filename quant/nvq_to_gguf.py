@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write one standard GGUF whose routed experts are NVQ2 (ggml type 44), for llama.cpp with the OGAI-E NVQ2 patch.
+"""Write one standard GGUF whose routed experts are NVQ2 (ggml type 142), for llama.cpp with the OGAI-E NVQ2 patch.
 
   nvq_to_gguf.py SRC.gguf EXPERTS.nvq OUT.gguf
 
@@ -16,7 +16,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_io
 
-GGML_TYPE_I8, GGML_TYPE_NVQ2, QK = 24, 44, 256
+GGML_TYPE_I8, GGML_TYPE_NVQ2, QK = 24, 142, 256
 
 
 def nvq_dir(path):
@@ -34,7 +34,7 @@ def nvq_dir(path):
 
 
 def tensor_index(path):
-    """Minimal GGUF v3 tensor directory reader that needs no type table (gguf-py rejects type 44).
+    """Minimal GGUF v3 tensor directory reader that needs no type table (gguf-py rejects type 142).
     -> (data_start, {name: (dims, ggml_type, rel_offset)})"""
     f = open(path, 'rb')
     rd = lambda fmt: struct.unpack('<' + fmt, f.read(struct.calcsize('<' + fmt)))
