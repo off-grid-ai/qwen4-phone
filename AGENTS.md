@@ -47,6 +47,12 @@ If they want more context than that, run `CTX=65536 phone/push.sh devices/<phone
 nordchat and the engine both take the context from that `CTX=` line.
 tune.sh sets the CPU governor to performance and turns swap off. It's safe to run again after every reboot.
 
+If the phone is not the tested OnePlus Nord (for example a Galaxy Z Fold3), measure its configuration before starting the server:
+```bash
+phone/plan.py devices/<phone>.yaml
+```
+It stops the server, tries the normal hot-expert count and a couple of smaller ones, cools between runs, rejects runs that swap or leave too little memory, checks the token ids stay identical, and keeps the fastest safe `engine.args`. It leaves the server stopped, so start it in step 5. Settings and Fold3 notes are in `phone/PLANNER.md`.
+
 ## 5. Start it
 ```bash
 adb shell su -c 'sh /data/local/tmp/chat/chat.sh server'
