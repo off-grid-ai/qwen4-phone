@@ -624,9 +624,11 @@ static void chat_completions(int fd, const char *body) {
     int stopped = o.ngen && o.gen[o.ngen - 1] == IM_END;
     double tps = r.decode_s > 0 ? r.ngen / r.decode_s : 0, tpp = r.passes ? (double)r.ngen / r.passes : 0;
     char extra[1024];
-    snprintf(extra, sizeof extra, ",\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d},"
+    snprintf(extra, sizeof extra, ",\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,"
+             "\"prompt_tokens_details\":{\"cached_tokens\":%d}},"
              "\"timings\":{\"prompt_n\":%d,\"prompt_ms\":%.1f,\"prompt_cache_n\":%d,\"predicted_n\":%d,\"predicted_ms\":%.1f,\"predicted_per_second\":%.2f,\"tokens_per_pass\":%.2f,\"draft_n\":%d,\"draft_n_accepted\":%d,\"load_ms\":%.0f,\"image_n\":%d,\"image_tokens\":%d,\"image_encode_ms\":%.0f}",
-             n, r.ngen, n + r.ngen, n, r.prefill_s * 1e3, r.n_reused, r.ngen, r.decode_s * 1e3, tps, tpp, r.drafted, r.accepted, r.load_s * 1e3, nimg, img_tok, img_s * 1e3);
+             n, r.ngen, n + r.ngen, r.n_reused,
+             n, r.prefill_s * 1e3, r.n_reused, r.ngen, r.decode_s * 1e3, tps, tpp, r.drafted, r.accepted, r.load_s * 1e3, nimg, img_tok, img_s * 1e3);
     if (rc == -1) {
         char e[512], m[300]; jesc(m, sizeof m, (unsigned char *)r.err, strlen(r.err)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"nord: %s\",\"type\":\"server_error\"}}", m);
         if (stream) event(fd, e); else respond(fd, 503, "application/json", e);
