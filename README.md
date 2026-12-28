@@ -8,6 +8,9 @@ No subscription and no per-token bill.
 **On a 2020 OnePlus Nord it runs the full 8 experts at <!-- n:bench.rows.1.tok_s -->7.7-8.8<!-- /n --> tokens a second on code, or <!-- n:bench.rows.2.tok_s -->10.7-11.3<!-- /n --> in the 4-expert fast mode.**
 All of it runs on the phone's own chip, with no GPU and no cloud, in about <!-- n:headline.ram_gb -->8<!-- /n --> GB of RAM.
 
+It's built on NVQ2, our 2-bit expert format, and that's part of [OGAI-E](https://github.com/off-grid-ai/ogai-e), our open-source
+engine for running AI on every device you own. If you want AI inside your own app, start there.
+
 ## Is 2-bit lobotomized? The benchmarks
 
 ![Benchmarks vs full Qwen4 Q8](docs/img/bench.jpg)
@@ -80,7 +83,7 @@ The model files come ready-made, and how we built them is in [PIPELINE.md](docs/
 
 | Folder | What it does |
 |---|---|
-| `engine/nord` | The engine: a small C program that runs the model on the phone's CPU, with speculative decoding built in |
+| `engine/nord` | The engine: a small C program that runs the model on the phone's CPU, with speculative decoding built in. [OGAI-E](https://github.com/off-grid-ai/ogai-e) carries this repo as `engines/nvq2` |
 | `engine/vision` | Photos: the helper that runs Qwen4's vision tower on the phone, and how fast it is |
 | `quant` | How the model gets small enough to fit: 2-bit experts, tuned against the full model so quality holds up |
 | `phone` | The scripts that run on the phone: chat server, start and stop, file push |
