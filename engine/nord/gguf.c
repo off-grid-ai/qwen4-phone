@@ -33,6 +33,7 @@ size_t gt_row_bytes(int type, int64_t n) {
         case GT_IQ2_XXS: return n / 256 * 66; case GT_IQ2_XS: return n / 256 * 74;
         case GT_IQ3_XXS: return n / 256 * 98; case GT_IQ3_S: return n / 256 * 110;
         case GT_Q2R: return n / 64 * 20; case GT_Q3R: return n / 64 * 28;
+        case GT_PLEVQ8: return 2 + n / 4; case GT_PLEVQ10: return 2 + n / 16 * 5; case GT_PLEVQ12: return 2 + n / 8 * 3;
         case GT_Q4S: case GT_Q4T: return n / 256 * 140; case GT_Q8S: return n / 64 * 68;   // per row (4-row groups interleaved)
     }
     fprintf(stderr, "unsupported gguf type %d\n", type); exit(1);
@@ -40,7 +41,8 @@ size_t gt_row_bytes(int type, int64_t n) {
 const char *gt_name(int t) {
     switch (t) { case GT_F32: return "F32"; case GT_F16: return "F16"; case GT_BF16: return "BF16"; case GT_Q4_0: return "Q4_0";
         case GT_Q4_1: return "Q4_1"; case GT_Q8_0: return "Q8_0"; case GT_IQ4_NL: return "IQ4_NL"; case GT_IQ2_XXS: return "IQ2_XXS";
-        case GT_IQ2_XS: return "IQ2_XS"; case GT_IQ3_XXS: return "IQ3_XXS"; case GT_IQ3_S: return "IQ3_S"; }
+        case GT_IQ2_XS: return "IQ2_XS"; case GT_IQ3_XXS: return "IQ3_XXS"; case GT_IQ3_S: return "IQ3_S";
+        case GT_PLEVQ8: return "PLEVQ8"; case GT_PLEVQ10: return "PLEVQ10"; case GT_PLEVQ12: return "PLEVQ12"; }
     return "?";
 }
 

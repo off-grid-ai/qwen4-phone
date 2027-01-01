@@ -301,19 +301,26 @@ int model_load(Model *m, const char *path, bool verbose) {
 
     m->tok_embd = T(m, "token_embd.weight", 0, true);
     m->n_vocab = m->tok_embd->ne[1];
-    m->ple_tab = T(m, "per_layer_token_embd.weight", 0, false);
 
     // size the arena: every matrix we repack
     if (nord_dense_path) {
         char buf[1024]; snprintf(buf, sizeof buf, "%s", nord_dense_path);
         for (char *p = strtok(buf, ","); p && have_dg < 8; p = strtok(NULL, ",")) { if (gguf_open(&dgs[have_dg], p)) return -1; have_dg++; }
     }
+    // PLE table: stays in its file mapping (a --dense side gguf may hold it, e.g. PLEVQ rows + codebook from tools/ple_vq.py)
+    m->ple_tab = T(m, "per_layer_token_embd.weight", 0, false);
+    if (m->ple_tab && (m->ple_tab->type == GT_PLEVQ8 || m->ple_tab->type == GT_PLEVQ10 || m->ple_tab->type == GT_PLEVQ12)) {
+        const GTensor *cb = T(m, "per_layer_token_embd.codebook", 0, true);
+        int k = m->ple_tab->type == GT_PLEVQ8 ? 8 : m->ple_tab->type == GT_PLEVQ10 ? 10 : 12;
+        if (cb->ne[0] != 4 || cb->ne[1] != (1 << k)) { fprintf(stderr, "PLE codebook shape %lldx%lld, want 4x%d\n", (long long)cb->ne[0], (long long)cb->ne[1], 1 << k); return -1; }
+        nord_ple_cb = load_f32(cb);
+    }
     if (nord_experts_path && strstr(nord_experts_path, ".nvq")) { if (nvq_open(nord_experts_path)) return -1; }
     else if (nord_experts_path) { if (gguf_open(&xg, nord_experts_path)) return -1; have_xg = 1; }
     size_t total = 0;
     for (int i = 0; i < m->g.n_t; i++) {
         const GTensor *t = &m->g.t[i];
-        if (t == m->tok_embd || t == m->ple_tab || t->ndim < 2 || t->ne[1] == 1) continue;
+        if (t == m->tok_embd || t == m->ple_tab || !strncmp(t->name, "per_layer_token_embd", 20) || t->ndim < 2 || t->ne[1] == 1) continue;
         if (strstr(t->name, "indexer") || strstr(t->name, "conv1d")) continue;
         if (have_xg && strstr(t->name, "_exps.") && xg_kind(t->name)) continue;
         if (have_nvq && strstr(t->name, "_exps.")) continue;

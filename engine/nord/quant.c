@@ -37,9 +37,20 @@ uint16_t f32_to_fp16(float f) {   // round to nearest even (same as F16C / ARM f
 
 static inline float h2f(const uint8_t *p) { uint16_t h; memcpy(&h, p, 2); return fp16_to_f32(h); }
 
+const float *nord_ple_cb;
 void dequant_row(int type, const void *src, float *y, int64_t n) {
     const uint8_t *p = src;
     switch (type) {
+    case GT_PLEVQ8: case GT_PLEVQ10: case GT_PLEVQ12: {   // fp16 scale, then n/4 codes (8 bit; 10 bit: 4 codes in 5 bytes; 12 bit: 2 in 3)
+        const float d = h2f(p); const uint8_t *q = p + 2; const float *cb = nord_ple_cb;
+        for (int64_t i = 0; i < n / 4; i++) {
+            uint32_t c;
+            if (type == GT_PLEVQ8) c = q[i];
+            else if (type == GT_PLEVQ12) { const uint8_t *b = q + (i >> 1) * 3; c = i & 1 ? (b[1] >> 4) | (b[2] << 4) : b[0] | ((b[1] & 15) << 8); }
+            else { const uint8_t *b = q + (i >> 2) * 5; int k = (int)(i & 3) * 10; uint64_t v = (uint64_t)b[0] | (uint64_t)b[1] << 8 | (uint64_t)b[2] << 16 | (uint64_t)b[3] << 24 | (uint64_t)b[4] << 32; c = (v >> k) & 1023; }
+            const float *e = cb + 4 * c; y[4 * i] = d * e[0]; y[4 * i + 1] = d * e[1]; y[4 * i + 2] = d * e[2]; y[4 * i + 3] = d * e[3];
+        }
+        return; }
     case GT_F32: memcpy(y, p, n * 4); return;
     case GT_F16: for (int64_t i = 0; i < n; i++) y[i] = h2f(p + 2 * i); return;
     case GT_BF16: for (int64_t i = 0; i < n; i++) { uint16_t h; memcpy(&h, p + 2 * i, 2); y[i] = bf16_to_f32(h); } return;
